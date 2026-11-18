@@ -99,6 +99,7 @@ the first one (see `OnSecondInstance`).
 | `SetMenu(menu []MenuItem)` | Replaces `Options.Menu` (another language, an update's label, changed keys). nil: the default menu. |
 | `SetDockMenu(menu []MenuItem)` | Replaces `Options.DockMenu`. |
 | `Call(method string, params any) (json.RawMessage, error)` | Sends a DevTools protocol command to the browser (not a page) and returns its result: for what Lightron has no API for (cookies: `Storage.getCookies`). On Windows (one window, no browser-level session) it goes to the window's page. Don't detach from targets Lightron attached to or disable domains it enabled (Runtime, Page, Inspector). |
+| `EnginePath() string` | The browser executable the windows run in (macOS: the re-signed copy), `""` on Windows. For a browser of your own on the same profiles (a headless one while the app is closed): the same program keeps device-bound sign-ins working in both. |
 | `OpenView(o ViewOptions) (*View, error)` | A browser window shown inside one of the app's windows (an embedded browser pane): see [View](#view). macOS only. |
 | `Quit()` | Closes the windows and makes `Run` return. |
 

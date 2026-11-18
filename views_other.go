@@ -11,3 +11,5 @@ func (v *View) place(*Window, float64, float64, float64, float64, float64) error
 }
 func (v *View) hide() error { return ErrUnsupported }
 func (v *View) close()      {}
+
+func (a *App) enginePath() string { return "" }

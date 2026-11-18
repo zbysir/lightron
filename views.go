@@ -74,3 +74,9 @@ func (v *View) Hide() error { return v.hide() }
 
 // Close closes the view's page.
 func (v *View) Close() { v.close() }
+
+// EnginePath is the browser executable the app's windows run in (macOS: the re-signed copy of the user's browser),
+// "" where there is none (Windows: WebView2). For an app that runs a browser of its own on the same profiles (a
+// headless one for while the app is closed): the same program keeps what the browser ties to it (device-bound
+// sign-ins, keychain grants) working in both.
+func (a *App) EnginePath() string { return a.enginePath() }

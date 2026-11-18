@@ -379,3 +379,10 @@ func noTranslate(dir string) {
 		_ = os.WriteFile(p, b, 0o600)
 	}
 }
+
+func (a *App) enginePath() string {
+	if m, ok := a.engine().(*mac); ok && m != nil {
+		return m.exe
+	}
+	return ""
+}
