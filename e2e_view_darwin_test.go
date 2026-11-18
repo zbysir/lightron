@@ -7,6 +7,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -49,10 +50,20 @@ func TestE2EView(t *testing.T) {
 				}
 				time.Sleep(time.Second)
 				events := make(chan string, 100)
+				frames := make(chan struct{}, 10000)
 				popups := make(chan string, 4)
 				closed := make(chan struct{})
+				var vref *View
 				v, err := a.OpenView(ViewOptions{Profile: profileName, URL: "https://example.com/",
-					OnEvent: func(method string, _ json.RawMessage) {
+					OnEvent: func(method string, params json.RawMessage) {
+						if method == "Page.screencastFrame" {
+							var p struct {
+								SessionID int `json:"sessionId"`
+							}
+							_ = json.Unmarshal(params, &p)
+							frames <- struct{}{}
+							go func() { _, _ = vref.Call("Page.screencastFrameAck", map[string]any{"sessionId": p.SessionID}) }()
+						}
 						select {
 						case events <- method:
 						default:
@@ -66,6 +77,7 @@ func TestE2EView(t *testing.T) {
 					return
 				}
 				results["open"] = "ok"
+				vref = v
 				_, _ = v.Call("Page.enable", nil)
 				for i := 0; i < 50; i++ {
 					r, _ := v.Call("Runtime.evaluate", map[string]any{"expression": "location.href", "returnByValue": true})
@@ -125,6 +137,29 @@ func TestE2EView(t *testing.T) {
 				}
 				// out of sight but still painting: a screencast elsewhere keeps getting frames
 				time.Sleep(500 * time.Millisecond)
+				_, _ = v.Call("Runtime.evaluate", map[string]any{"expression": `setInterval(() => { document.body.style.background = "hsl(" + (Date.now() / 10 % 360) + ",70%,70%)" }, 30)`})
+				n0 := len(frames)
+				_, _ = v.Call("Page.startScreencast", map[string]any{"format": "jpeg", "quality": 50})
+				time.Sleep(2 * time.Second)
+				results["hidden frames"] = itoa(int64(len(frames) - n0))
+				// the app's window minimized (macOS takes its children off screen first), then the view hidden as the
+				// app's page does once it notices
+				_ = v.Place(w, 300, 40, 420, 300, 2)
+				time.Sleep(300 * time.Millisecond)
+				mm := a.engine().(*mac)
+				_, _ = mm.menu.request(map[string]any{"view": "minihost", "id": v.id, "host": w.ID()})
+				time.Sleep(800 * time.Millisecond)
+				_ = v.Hide()
+				time.Sleep(300 * time.Millisecond)
+				n1 := len(frames)
+				time.Sleep(2 * time.Second)
+				results["minimized frames"] = itoa(int64(len(frames) - n1))
+				if r, err := v.Call("Runtime.evaluate", map[string]any{"expression": "document.visibilityState", "returnByValue": true}); err == nil {
+					results["minimized page"] = string(r)
+				}
+				_, _ = mm.menu.request(map[string]any{"view": "minihost", "id": v.id, "host": w.ID(), "restore": true})
+				time.Sleep(800 * time.Millisecond)
+				_, _ = v.Call("Page.stopScreencast", nil)
 				if r, err := v.Call("Runtime.evaluate", map[string]any{"expression": "document.visibilityState", "returnByValue": true}); err == nil {
 					results["hidden page"] = string(r)
 				}
@@ -174,8 +209,12 @@ func TestE2EView(t *testing.T) {
 	if !strings.HasSuffix(results["popup"], "/popped") {
 		t.Errorf("popup = %s, want …/popped", results["popup"])
 	}
-	if !strings.Contains(results["hidden page"], `"visible"`) {
-		t.Errorf("a hidden view's page = %s, want still visible to the browser", results["hidden page"])
+	// The frames are what a phone needs; the page may still say "hidden" (macOS counts a transparent window occluded)
+	if n, _ := strconv.Atoi(results["minimized frames"]); n < 30 {
+		t.Errorf("with the app's window minimized: %s frames in 2 s (page %s)", results["minimized frames"], results["minimized page"])
+	}
+	if n, _ := strconv.Atoi(results["hidden frames"]); n < 30 {
+		t.Errorf("a hidden view: %s frames in 2 s, want it still painting", results["hidden frames"])
 	}
 	if results["events"] == "0" {
 		t.Error("no events from the view's page")

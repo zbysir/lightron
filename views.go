@@ -74,7 +74,9 @@ func (v *View) Place(w *Window, x, y, width, height, dpr float64) error {
 
 // Hide takes the view out of sight until the next Place: transparent and letting clicks through, but still on screen
 // for the browser, so its page keeps painting and running (a screencast elsewhere, an agent driving it). Taken off
-// screen for real, the browser stopped painting it.
+// screen for real, the browser stopped painting it. The page may say document.visibilityState "hidden" meanwhile
+// (macOS counts a transparent window occluded), and its frames keep coming. A view on a window being minimized comes
+// off it first, the same way (AppKit would take it off screen with its parent).
 func (v *View) Hide() error { return v.hide() }
 
 // Mask cuts holes in the view where the app's page has something over its box (a menu, a dialog): x, y, width,

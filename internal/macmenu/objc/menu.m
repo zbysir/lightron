@@ -463,6 +463,25 @@ static void passThrough(void) {
   }
 }
 
+// unhook: an app window is about to be minimized. AppKit takes its child windows off screen with it, and the browser
+// then counts a view's page hidden: no more frames for a phone watching it (measured: "hidden", the screencast
+// stopping). Its views come off it first, veiled, still on screen for the browser; the app's page places them again
+// when the window is back.
+static void watchMinimize(void) {
+  static BOOL watching;
+  if (watching) return;
+  watching = YES;
+  [[NSNotificationCenter defaultCenter] addObserverForName:NSWindowWillMiniaturizeNotification object:nil queue:nil
+                                                usingBlock:^(NSNotification *n) {
+                                                  NSWindow *h = n.object;
+                                                  for (NSWindow *v in viewWins.allValues) {
+                                                    if (v.parentWindow != h) continue;
+                                                    [h removeChildWindow:v];
+                                                    veil(v);
+                                                  }
+                                                }];
+}
+
 static void watchMouse(void) {
   if (mouseMonitor) return;
   NSEventMask mask = NSEventMaskMouseMoved | NSEventMaskLeftMouseDragged | NSEventMaskRightMouseDragged | NSEventMaskMouseEntered |
@@ -532,6 +551,12 @@ static NSDictionary *viewCommand(NSDictionary *c) {
     return @{@"ok" : @YES};
   }
   if ([op isEqual:@"through"]) return @{@"ok" : @(v.ignoresMouseEvents)};
+  if ([op isEqual:@"minihost"]) { // for tests: minimize / restore the window the view is on
+    NSWindow *h = hostWins[c[@"host"]];
+    if ([c[@"restore"] boolValue]) [h deminiaturize:nil];
+    else [h miniaturize:nil];
+    return @{@"ok" : @(h != nil)};
+  }
   if ([op isEqual:@"mask"]) {
     viewMasks[vid] = c;
     cut(v, c);
@@ -563,6 +588,7 @@ static NSDictionary *viewCommand(NSDictionary *c) {
     NSRect content = [h contentRectForFrameRect:h.frame];
     CGFloat x = content.origin.x + [r[0] doubleValue] * zoom, w = [r[2] doubleValue] * zoom, hh = [r[3] doubleValue] * zoom;
     CGFloat y = content.origin.y + content.size.height - ([r[1] doubleValue] * zoom) - hh;
+    watchMinimize();
     if (v.parentWindow != h) {
       [v.parentWindow removeChildWindow:v];
       [h addChildWindow:v ordered:NSWindowAbove];
