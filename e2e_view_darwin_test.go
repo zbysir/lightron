@@ -34,6 +34,8 @@ func TestE2EView(t *testing.T) {
 				_, _ = io.WriteString(w, page)
 			}),
 			Window: WindowOptions{Width: 900, Height: 600},
+			// as an app with views a phone watches runs it (Gerdr): a covered or transparent window keeps painting
+			BrowserArgs: []string{"--disable-backgrounding-occluded-windows", "--disable-renderer-backgrounding", "--disable-background-timer-throttling"},
 			Logf:   t.Logf,
 			OnReady: func(a *App) {
 				defer a.Quit()
