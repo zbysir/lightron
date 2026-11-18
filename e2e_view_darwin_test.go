@@ -144,6 +144,15 @@ func TestE2EView(t *testing.T) {
 				_, _ = v.Call("Page.startScreencast", map[string]any{"format": "jpeg", "quality": 50})
 				time.Sleep(2 * time.Second)
 				results["hidden frames"] = itoa(int64(len(frames) - n0))
+				// a click from the protocol (a phone driving it) still lands while the view is hidden
+				_, _ = v.Call("Runtime.evaluate", map[string]any{"expression": `(() => { const b = document.createElement("button"); b.id = "clk"; b.textContent = "x"; b.style = "position:fixed;left:10px;top:10px;width:100px;height:50px;z-index:99999"; b.onclick = () => b.dataset.n = +(b.dataset.n || 0) + 1; document.body.append(b) })()`})
+				for _, typ := range []string{"mousePressed", "mouseReleased"} {
+					_, _ = v.Call("Input.dispatchMouseEvent", map[string]any{"type": typ, "x": 50, "y": 30, "button": "left", "buttons": 1, "clickCount": 1})
+				}
+				time.Sleep(300 * time.Millisecond)
+				if r, err := v.Call("Runtime.evaluate", map[string]any{"expression": `document.getElementById("clk").dataset.n || "0"`, "returnByValue": true}); err == nil {
+					results["hidden click"] = string(r)
+				}
 				// the app's window minimized (macOS takes its children off screen first), then the view hidden as the
 				// app's page does once it notices
 				_ = v.Place(w, 300, 40, 420, 300, 2)
@@ -214,6 +223,9 @@ func TestE2EView(t *testing.T) {
 	// The frames are what a phone needs; the page may still say "hidden" (macOS counts a transparent window occluded)
 	if n, _ := strconv.Atoi(results["minimized frames"]); n < 30 {
 		t.Errorf("with the app's window minimized: %s frames in 2 s (page %s)", results["minimized frames"], results["minimized page"])
+	}
+	if !strings.Contains(results["hidden click"], `"1"`) {
+		t.Errorf("a click on a hidden view: %s", results["hidden click"])
 	}
 	if n, _ := strconv.Atoi(results["hidden frames"]); n < 30 {
 		t.Errorf("a hidden view: %s frames in 2 s, want it still painting", results["hidden frames"])
