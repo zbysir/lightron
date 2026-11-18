@@ -108,6 +108,11 @@ func TestE2EView(t *testing.T) {
 				} else {
 					results["hide"] = "ok"
 				}
+				// out of sight but still painting: a screencast elsewhere keeps getting frames
+				time.Sleep(500 * time.Millisecond)
+				if r, err := v.Call("Runtime.evaluate", map[string]any{"expression": "document.visibilityState", "returnByValue": true}); err == nil {
+					results["hidden page"] = string(r)
+				}
 				v.Close()
 				select {
 				case <-closed:
@@ -152,6 +157,9 @@ func TestE2EView(t *testing.T) {
 	}
 	if !strings.HasSuffix(results["popup"], "/popped") {
 		t.Errorf("popup = %s, want …/popped", results["popup"])
+	}
+	if !strings.Contains(results["hidden page"], `"visible"`) {
+		t.Errorf("a hidden view's page = %s, want still visible to the browser", results["hidden page"])
 	}
 	if results["events"] == "0" {
 		t.Error("no events from the view's page")

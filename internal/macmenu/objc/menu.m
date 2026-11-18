@@ -368,6 +368,16 @@ static NSWindow *byFrame(NSArray *bounds, BOOL views) {
   return best;
 }
 
+// veil: a view off screen as far as the person can tell (transparent, clicks go through) but still on screen for the
+// browser, which then keeps painting it and running its timers: a page shown elsewhere (a screencast to a phone) or
+// driven by an agent while the app's window is behind others, minimized, or showing something else. orderOut: made
+// the browser count it hidden and stop painting, and the phone saw a page that never changed.
+static void veil(NSWindow *w) {
+  w.alphaValue = 0;
+  w.ignoresMouseEvents = YES;
+  if (!w.isVisible) [w orderBack:nil];
+}
+
 static NSDictionary *viewCommand(NSDictionary *c) {
   if (!viewWins) {
     viewWins = [NSMutableDictionary dictionary];
@@ -379,7 +389,7 @@ static NSDictionary *viewCommand(NSDictionary *c) {
     if (!w) return @{@"ok" : @NO, @"error" : @"no window at those bounds"};
     w.styleMask = NSWindowStyleMaskBorderless;
     w.hasShadow = NO;
-    [w orderOut:nil];
+    veil(w);
     viewWins[vid] = w;
     return @{@"ok" : @YES, @"n" : @(w.windowNumber)};
   }
@@ -391,9 +401,12 @@ static NSDictionary *viewCommand(NSDictionary *c) {
   }
   if (!v) return @{@"ok" : @NO, @"error" : @"no such view"};
   if ([op isEqual:@"hide"]) {
-    // Off its parent first: ordering the parent front orders its children with it, which would show it again
-    [v.parentWindow removeChildWindow:v];
-    [v orderOut:nil];
+    // Off its parent first (the parent going to the front or minimizing takes its children with it), then veiled
+    NSWindow *parent = v.parentWindow;
+    BOOL wasKey = v.isKeyWindow;
+    [parent removeChildWindow:v];
+    veil(v);
+    if (wasKey && parent.isVisible) [parent makeKeyWindow]; // the keys go back to the app, not to an invisible page
     return @{@"ok" : @YES};
   }
   if ([op isEqual:@"place"]) {
@@ -414,6 +427,8 @@ static NSDictionary *viewCommand(NSDictionary *c) {
       [v.parentWindow removeChildWindow:v];
       [h addChildWindow:v ordered:NSWindowAbove];
     }
+    v.alphaValue = 1;
+    v.ignoresMouseEvents = NO;
     if (!h.isMiniaturized && h.isVisible) [v orderWindow:NSWindowAbove relativeTo:h.windowNumber];
     // back in the protocol's coordinates for Browser.setWindowBounds
     return @{@"ok" : @YES, @"bounds" : @[ @(round(x)), @(round(primaryHeight() - y - hh)), @(round(w)), @(round(hh)) ]};

@@ -47,7 +47,7 @@ type ViewOptions struct {
 	OnClose func()
 }
 
-// OpenView opens a view, hidden until Place. It blocks until its page exists (a few hundred ms).
+// OpenView opens a view, out of sight (as Hide) until Place. It blocks until its page exists (a few hundred ms).
 func (a *App) OpenView(o ViewOptions) (*View, error) { return a.openView(o) }
 
 // ID is the view's identifier.
@@ -72,7 +72,9 @@ func (v *View) Place(w *Window, x, y, width, height, dpr float64) error {
 	return v.place(w, x, y, width, height, dpr)
 }
 
-// Hide takes the view off screen (its page keeps running) until the next Place.
+// Hide takes the view out of sight until the next Place: transparent and letting clicks through, but still on screen
+// for the browser, so its page keeps painting and running (a screencast elsewhere, an agent driving it). Taken off
+// screen for real, the browser stopped painting it.
 func (v *View) Hide() error { return v.hide() }
 
 // Close closes the view's page.
