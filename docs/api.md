@@ -142,7 +142,7 @@ v.Place(w, 300, 40, 420, 300, 2)
 | `ID() string`, `TargetID() string` | The view's id; its page's DevTools target. |
 | `Call(method string, params any) (json.RawMessage, error)` | A DevTools command to its page. |
 | `Place(w *Window, x, y, width, height, dpr float64) error` | Shows it over that rect of `w`'s page (CSS pixels from the viewport's top-left, as `getBoundingClientRect`; `dpr` = `devicePixelRatio`, so the page's zoom counts). Again when the box moves or resizes; the window moving needs nothing. |
-| `Mask(holes [][5]float64, dpr float64) error` | Holes where the app's page has something over the box (a menu, a dialog): x, y, width, height from the box's top-left and a corner radius, in CSS pixels. The app's page shows through and takes the clicks there; the page around stays live. `nil`: none. macOS: the window turns non-opaque and its content layer gets an even-odd mask; a transparent pixel lets the click through to the window below. |
+| `Mask(holes [][5]float64, dpr float64) error` | Holes where the app's page has something over the box (a menu, a dialog): x, y, width, height from the box's top-left and a corner radius, in CSS pixels. The app's page shows through and takes the clicks there; the page around stays live. `nil`: none. macOS: the window turns non-opaque and its content layer gets an even-odd mask; while the pointer is in a hole the window ignores the mouse, so clicks land on the app's window (the window server doesn't hit-test by the mask: transparent pixels alone kept the clicks). |
 | `Hide() error` | Off screen until the next `Place`; its page keeps running. |
 | `Close()` | Closes its page. |
 

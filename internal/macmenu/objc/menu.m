@@ -382,8 +382,8 @@ static void veil(NSWindow *w) {
 
 // cut: the view's window shows through nothing in the holes (rects in CSS px from the view's top-left, the app page's
 // devicePixelRatio for its zoom), so the app's own menus / dialogs under them show, live page all around. The window
-// becomes non-opaque with a clear background and its content view's layer gets an even-odd mask; a transparent pixel
-// of a non-opaque window lets the click through to the window below (the app's).
+// becomes non-opaque with a clear background and its content view's layer gets an even-odd mask. The clicks there are
+// sent through by passThrough below: the transparent pixels alone don't do it.
 static void cut(NSWindow *v, NSDictionary *c) {
   NSArray *holes = c[@"holes"];
   NSView *cv = v.contentView;
@@ -416,6 +416,84 @@ static void cut(NSWindow *v, NSDictionary *c) {
   cv.layer.mask = m;
 }
 
+// ---- clicks in the holes ----
+// A transparent pixel doesn't send the click through: the window server hit-tests Chrome's window by its frame, not
+// by the layer mask (seen: the app's menu showed in the hole but its items took no clicks). So the decision is ours,
+// per pointer position: inside a hole the view's window ignores the mouse (the click lands on the app's window
+// below), outside it takes it again. Checked on every mouse event of this process (both windows are ours), when a
+// mask changes (a menu opens under a pointer that doesn't move) and every 50 ms while holes exist (the pointer
+// coming from another app sends us nothing). A press that still reached the view inside a hole is handed to the
+// window below.
+static id mouseMonitor;
+static NSTimer *holeTimer;
+
+// holeAt: a view whose hole has the screen point p (veiled views have none: they ignore the mouse anyway).
+static BOOL inHole(NSString *vid, NSWindow *v, NSPoint p) {
+  NSDictionary *c = viewMasks[vid];
+  NSArray *holes = c[@"holes"];
+  if (!holes.count || v.alphaValue == 0 || !v.isVisible) return NO;
+  CGFloat zoom = [c[@"dpr"] doubleValue] / (v.backingScaleFactor ?: 1);
+  if (zoom <= 0) zoom = 1;
+  NSRect cr = [v contentRectForFrameRect:v.frame];
+  for (NSArray *h in holes) {
+    if (h.count < 4) continue;
+    CGFloat x = [h[0] doubleValue] * zoom, y = [h[1] doubleValue] * zoom, w = [h[2] doubleValue] * zoom, hh = [h[3] doubleValue] * zoom;
+    CGFloat r = h.count > 4 ? MIN([h[4] doubleValue] * zoom, MIN(w, hh) / 2) : 0;
+    NSRect hr = NSMakeRect(cr.origin.x + x, cr.origin.y + cr.size.height - y - hh, w, hh);
+    if ([[NSBezierPath bezierPathWithRoundedRect:hr xRadius:r yRadius:r] containsPoint:p]) return YES;
+  }
+  return NO;
+}
+
+static void passThrough(void) {
+  NSPoint p = [NSEvent mouseLocation];
+  BOOL any = NO;
+  for (NSString *vid in viewMasks.allKeys) {
+    NSWindow *v = viewWins[vid];
+    if (!v || v.alphaValue == 0) continue; // veiled: ignores the mouse already
+    if ([viewMasks[vid][@"holes"] count]) any = YES;
+    BOOL hole = inHole(vid, v, p);
+    if (v.ignoresMouseEvents != hole) v.ignoresMouseEvents = hole;
+  }
+  if (any && !holeTimer) {
+    holeTimer = [NSTimer scheduledTimerWithTimeInterval:0.05 repeats:YES block:^(NSTimer *t) { passThrough(); }];
+  } else if (!any && holeTimer) {
+    [holeTimer invalidate];
+    holeTimer = nil;
+  }
+}
+
+static void watchMouse(void) {
+  if (mouseMonitor) return;
+  NSEventMask mask = NSEventMaskMouseMoved | NSEventMaskLeftMouseDragged | NSEventMaskRightMouseDragged | NSEventMaskMouseEntered |
+                     NSEventMaskMouseExited | NSEventMaskLeftMouseDown | NSEventMaskRightMouseDown | NSEventMaskLeftMouseUp |
+                     NSEventMaskRightMouseUp | NSEventMaskScrollWheel;
+  mouseMonitor = [NSEvent addLocalMonitorForEventsMatchingMask:mask
+                                                       handler:^NSEvent *(NSEvent *e) {
+                                                         passThrough();
+                                                         NSWindow *w = e.window;
+                                                         NSEventType t = e.type;
+                                                         BOOL press = t == NSEventTypeLeftMouseDown || t == NSEventTypeLeftMouseUp || t == NSEventTypeRightMouseDown ||
+                                                                      t == NSEventTypeRightMouseUp || t == NSEventTypeLeftMouseDragged;
+                                                         if (!w || !press) return e;
+                                                         for (NSString *vid in viewMasks.allKeys) {
+                                                           if (viewWins[vid] != w || !w.parentWindow) continue;
+                                                           NSPoint p = [w convertPointToScreen:e.locationInWindow];
+                                                           if (!inHole(vid, w, p)) break;
+                                                           // reached the view inside a hole: it's the window below's
+                                                           NSWindow *h = w.parentWindow;
+                                                           NSPoint hp = [h convertPointFromScreen:p];
+                                                           NSEvent *moved = [NSEvent mouseEventWithType:e.type location:hp modifierFlags:e.modifierFlags
+                                                                                              timestamp:e.timestamp windowNumber:h.windowNumber
+                                                                                                context:nil eventNumber:e.eventNumber
+                                                                                             clickCount:e.clickCount pressure:e.pressure];
+                                                           if (moved) [h sendEvent:moved];
+                                                           return nil;
+                                                         }
+                                                         return e;
+                                                       }];
+}
+
 static NSDictionary *viewCommand(NSDictionary *c) {
   if (!viewWins) {
     viewWins = [NSMutableDictionary dictionary];
@@ -434,15 +512,31 @@ static NSDictionary *viewCommand(NSDictionary *c) {
   NSWindow *v = viewWins[vid];
   if ([op isEqual:@"forget"]) {
     [viewMasks removeObjectForKey:vid];
+    passThrough();
     [v.parentWindow removeChildWindow:v];
     [viewWins removeObjectForKey:vid];
     return @{@"ok" : @YES};
   }
   if (!v) return @{@"ok" : @NO, @"error" : @"no such view"};
   if (!viewMasks) viewMasks = [NSMutableDictionary dictionary];
+  if ([op isEqual:@"probe"]) {
+    // for tests (TestE2EView): put the pointer at a point of the view (CSS px from its top-left) and say whether the
+    // view's window lets the mouse through there
+    CGFloat zoom = [c[@"dpr"] doubleValue] / (v.backingScaleFactor ?: 1);
+    NSRect cr = [v contentRectForFrameRect:v.frame];
+    NSPoint p = NSMakePoint(cr.origin.x + [c[@"x"] doubleValue] * zoom, cr.origin.y + cr.size.height - [c[@"y"] doubleValue] * zoom);
+    CGWarpMouseCursorPosition(CGPointMake(p.x, primaryHeight() - p.y));
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 150 * NSEC_PER_MSEC), dispatch_get_main_queue(), ^{
+      passThrough();
+    });
+    return @{@"ok" : @YES};
+  }
+  if ([op isEqual:@"through"]) return @{@"ok" : @(v.ignoresMouseEvents)};
   if ([op isEqual:@"mask"]) {
     viewMasks[vid] = c;
     cut(v, c);
+    watchMouse();
+    passThrough(); // a menu opening under a pointer that doesn't move
     return @{@"ok" : @YES, @"opaque" : @(v.opaque), @"layer" : NSStringFromClass(v.contentView.layer.class),
              @"masked" : @(v.contentView.layer.mask != nil)};
   }
@@ -475,6 +569,7 @@ static NSDictionary *viewCommand(NSDictionary *c) {
     }
     v.alphaValue = 1;
     v.ignoresMouseEvents = NO;
+    passThrough();
     if (viewMasks[vid]) {
       dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 100 * NSEC_PER_MSEC), dispatch_get_main_queue(), ^{
         cut(v, viewMasks[vid]); // the window's new size comes from the Go side right after this

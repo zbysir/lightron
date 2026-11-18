@@ -83,6 +83,21 @@ func TestE2EView(t *testing.T) {
 					results["place"] = "ok"
 				}
 				time.Sleep(300 * time.Millisecond)
+				// clicks in a hole go to the app's window: the view's window lets the mouse through there, and only there
+				m := a.engine().(*mac)
+				through := func(x, y float64) string {
+					_, _ = m.menu.request(map[string]any{"view": "probe", "id": v.id, "x": x, "y": y, "dpr": 2.0})
+					time.Sleep(400 * time.Millisecond)
+					r, _ := m.menu.request(map[string]any{"view": "through", "id": v.id})
+					return itoa(map[bool]int64{true: 1, false: 0}[r.OK])
+				}
+				if err := v.Mask([][5]float64{{100, 100, 100, 80, 8}}, 2); err != nil {
+					results["mask"] = err.Error()
+				}
+				results["through in hole"] = through(150, 140)
+				results["through outside"] = through(20, 20)
+				_ = v.Mask(nil, 2)
+				results["through after unmask"] = through(150, 140)
 				// the view's window: 420 x 300 at the box's place
 				hb, _ := a.Call("Browser.getWindowForTarget", map[string]any{"targetId": w.ID()})
 				vb, _ := a.Call("Browser.getWindowForTarget", map[string]any{"targetId": v.TargetID()})
@@ -149,7 +164,8 @@ func TestE2EView(t *testing.T) {
 		t.Errorf("the view's cookie didn't reach the disk: %v %s", err, out)
 	}
 	want := map[string]string{"open": "ok", "navigated": "true", "place": "ok", "hide": "ok", "closed": "true", "profile used": "true",
-		"view size": "420x300", "view left offset": "300"}
+		"view size": "420x300", "view left offset": "300",
+		"through in hole": "1", "through outside": "0", "through after unmask": "0"}
 	for k, v := range want {
 		if results[k] != v {
 			t.Errorf("%s = %s, want %s", k, results[k], v)
