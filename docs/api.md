@@ -99,6 +99,7 @@ the first one (see `OnSecondInstance`).
 | `SetMenu(menu []MenuItem)` | Replaces `Options.Menu` (another language, an update's label, changed keys). nil: the default menu. |
 | `SetDockMenu(menu []MenuItem)` | Replaces `Options.DockMenu`. |
 | `Call(method string, params any) (json.RawMessage, error)` | Sends a DevTools protocol command to the browser (not a page) and returns its result: for what Lightron has no API for (cookies: `Storage.getCookies`). On Windows (one window, no browser-level session) it goes to the window's page. Don't detach from targets Lightron attached to or disable domains it enabled (Runtime, Page, Inspector). |
+| `OpenView(o ViewOptions) (*View, error)` | A browser window shown inside one of the app's windows (an embedded browser pane): see [View](#view). macOS only. |
 | `Quit()` | Closes the windows and makes `Run` return. |
 
 ## Window
@@ -111,6 +112,41 @@ the first one (see `OnSecondInstance`).
 | `Focus()` | Brings the window and the app to the front (restores it if minimized). |
 | `Call(method string, params any) (json.RawMessage, error)` | A DevTools protocol command to this window's page (`Runtime.evaluate`, `Page.navigate`, `Emulation.setEmulatedMedia`, `Network.getCookies`…). On Windows through WebView2's `CallDevToolsProtocolMethod`. |
 | `Close()` | Closes the window. On Windows with `KeepRunning` it hides; without, the app quits (its only window). |
+
+## View
+
+A page of any site, in a browser profile of its own, shown over a box of the app's page: an embedded browser.
+On macOS it is a borderless window of the engine made a child of the app's window, so it moves, minimizes and stacks
+with it; its page is driven over the DevTools protocol like any other (Lightron enables nothing on it, adds no bridge
+or scripts). Like Electron's `WebContentsView` it sits above the app's page: hide it while a menu or dialog of the
+app's would be under it. macOS only: `ErrUnsupported` on Windows.
+
+```go
+v, err := app.OpenView(lightron.ViewOptions{ProfileDir: "/path/to/profile", URL: "https://example.com/"})
+// the page's box: its getBoundingClientRect and devicePixelRatio, from the app's page
+v.Place(w, 300, 40, 420, 300, 2)
+```
+
+| `ViewOptions` field | |
+|---|---|
+| `ProfileDir string` | The profile the page runs in: a directory of its own, made if missing, linked into the engine's user data directory. Another browser may use it while the app isn't running, never at the same time. Cookies are encrypted with the engine's own key (`--use-mock-keychain`), so a browser reading it needs that switch too. Required. |
+| `URL string` | Where to go; `""` leaves a blank page (navigate it yourself once your DevTools domains are on). |
+| `OnEvent func(method string, params json.RawMessage)` | Every DevTools event of the page, in order, on Lightron's reading goroutine: don't block, and call back into the browser from a goroutine of your own. |
+| `OnPopup func(url string)` | The page opened another (`target=_blank`, `window.open`). It would be an ordinary tabbed browser window: Lightron closes it and gives you its URL (open it as another view to show it). The new page's `window.opener` is lost. |
+| `OnClose func()` | The page is gone (closed, or the browser quit). |
+
+| `View` method | |
+|---|---|
+| `ID() string`, `TargetID() string` | The view's id; its page's DevTools target. |
+| `Call(method string, params any) (json.RawMessage, error)` | A DevTools command to its page. |
+| `Place(w *Window, x, y, width, height, dpr float64) error` | Shows it over that rect of `w`'s page (CSS pixels from the viewport's top-left, as `getBoundingClientRect`; `dpr` = `devicePixelRatio`, so the page's zoom counts). Again when the box moves or resizes; the window moving needs nothing. |
+| `Hide() error` | Off screen until the next `Place`; its page keeps running. |
+| `Close()` | Closes its page. |
+
+How (macOS): the page opens by the engine's command line (`--profile-directory`; the protocol can only make pages in
+the default profile), the menu library finds its window by the bounds the protocol reports and parents it; the size
+goes through `Browser.setWindowBounds` (read back and set again: the browser may put an app window back where it
+remembers it). It shows for a moment where the browser puts a new window before it is taken off screen.
 
 ## Menus
 
@@ -269,4 +305,5 @@ Feed format and hosting: [updates.md](updates.md).
 | `App.Call` | browser-level session | the window's page |
 | Bridge in another site's iframe | files' paths, links out | files' paths |
 | URL schemes (`Protocols`) | claimed by the engine copy; cold start through it | registry (per user), argument |
+| `OpenView` | yes | no (`ErrUnsupported`) |
 | Version | macOS 11+ | Windows 10 / 11 |

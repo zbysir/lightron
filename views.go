@@ -1,0 +1,76 @@
+package lightron
+
+import (
+	"encoding/json"
+	"sync"
+)
+
+// A View is a browser window of the engine shown inside one of the app's windows: a page of any site, in a profile
+// of its own, placed over a rect of the app's page (an embedded browser pane). On macOS it is a borderless child
+// window of the app's window, so it moves, minimizes and stacks with it; the app's page keeps an empty box where it
+// goes and says where that box is (Place). Its page is driven over the DevTools protocol (Call, OnEvent) like any
+// other: Lightron leaves its domains alone, adds no bridge and no scripts. macOS only (ErrUnsupported elsewhere).
+//
+// Like Electron's WebContentsView, it is above the app's page: the app's own menus or dialogs over the box are
+// covered by it, so the app hides the view (Hide) while one is open there.
+type View struct {
+	app  *App
+	id   string
+	opts ViewOptions
+
+	mu      sync.Mutex
+	target  string // the DevTools target of its page
+	session string
+	window  int // the browser's window id (Browser.getWindowForTarget)
+	closed  bool
+}
+
+// ViewOptions for App.OpenView.
+type ViewOptions struct {
+	// ProfileDir: the browser profile the view's page runs in, a directory of its own (made if missing). The same
+	// directory may be used by a browser of your own while the app isn't running (a headless one, say), never at the
+	// same time: a profile is one browser's at a time. Its cookies are encrypted as the app's are (a key of the
+	// engine's own, not the keychain's): another browser reading it needs --use-mock-keychain too.
+	ProfileDir string
+	// URL to load; "" leaves a blank page (the caller navigates it, e.g. once its own DevTools domains are on).
+	URL string
+	// OnEvent gets every DevTools event of the view's page, in order, on Lightron's reading goroutine: don't block,
+	// and call back into the browser from a goroutine of your own.
+	OnEvent func(method string, params json.RawMessage)
+	// OnPopup: a page in the view opened another (a target=_blank link, window.open). The browser would put it in an
+	// ordinary tabbed window; Lightron closes it and hands you its URL: OpenView it to show it as a view too.
+	OnPopup func(url string)
+	// OnClose: the view's page is gone (Close, the page closed itself, the browser quit).
+	OnClose func()
+}
+
+// OpenView opens a view, hidden until Place. It blocks until its page exists (a few hundred ms).
+func (a *App) OpenView(o ViewOptions) (*View, error) { return a.openView(o) }
+
+// ID is the view's identifier.
+func (v *View) ID() string { return v.id }
+
+// TargetID is the DevTools target of the view's page.
+func (v *View) TargetID() string {
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	return v.target
+}
+
+// Call sends a DevTools command to the view's page.
+func (v *View) Call(method string, params any) (json.RawMessage, error) {
+	return v.call(method, params)
+}
+
+// Place shows the view over a rect of w's page: x, y, width, height in the page's CSS pixels from its viewport's
+// top-left (getBoundingClientRect), dpr the page's devicePixelRatio (so the page's zoom counts). Call it again when
+// the box moves or resizes; the window itself moving needs nothing.
+func (v *View) Place(w *Window, x, y, width, height, dpr float64) error {
+	return v.place(w, x, y, width, height, dpr)
+}
+
+// Hide takes the view off screen (its page keeps running) until the next Place.
+func (v *View) Hide() error { return v.hide() }
+
+// Close closes the view's page.
+func (v *View) Close() { v.close() }

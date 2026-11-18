@@ -326,6 +326,101 @@ static void apply(void) {
   }
 }
 
+// ---- views: a browser window shown inside an app window (views_darwin.go) ----
+//
+// The Go side opens the view's window with the engine's command line, finds it by the bounds the DevTools protocol
+// reports for it (`adopt`), and from then on places it over a rect of an app window (`place`): a borderless child
+// window of that window, so it moves, minimizes and stacks with it (AppKit does that for child windows). The size is
+// set by the Go side through Browser.setWindowBounds with the bounds `place` answers: -[NSWindow setFrame:] here was
+// undone by Chrome for the width (measured). Lines in: {"view":"adopt"|"place"|"hide"|"forget", "req":n, …};
+// out: "view <req> <json>".
+static NSMutableDictionary<NSString *, NSWindow *> *viewWins; // view id → its window
+static NSMutableDictionary<NSString *, NSWindow *> *hostWins; // app window id → its window
+
+static CGFloat primaryHeight(void) { return NSScreen.screens.count ? NSScreen.screens[0].frame.size.height : 0; }
+
+// cocoaFrame: the DevTools protocol's window bounds (points, top-left of the primary screen) as an NSWindow frame.
+static NSRect cocoaFrame(NSArray *b) {
+  CGFloat l = [b[0] doubleValue], t = [b[1] doubleValue], w = [b[2] doubleValue], h = [b[3] doubleValue];
+  return NSMakeRect(l, primaryHeight() - t - h, w, h);
+}
+
+static BOOL near(NSRect a, NSRect b) {
+  return fabs(a.origin.x - b.origin.x) < 3 && fabs(a.origin.y - b.origin.y) < 3 && fabs(a.size.width - b.size.width) < 3 &&
+         fabs(a.size.height - b.size.height) < 3;
+}
+
+static BOOL isView(NSWindow *w) {
+  for (NSWindow *v in viewWins.allValues)
+    if (v == w) return YES;
+  return NO;
+}
+
+// byFrame: the newest window at frame (bounds) that isn't a view; newest, since a new window is the one looked for.
+static NSWindow *byFrame(NSArray *bounds, BOOL views) {
+  NSRect f = cocoaFrame(bounds);
+  NSWindow *best = nil;
+  for (NSWindow *w in NSApp.windows) {
+    if (!views && isView(w)) continue;
+    if (w.frame.size.width < 50 || !near(w.frame, f)) continue;
+    if (!best || w.windowNumber > best.windowNumber) best = w;
+  }
+  return best;
+}
+
+static NSDictionary *viewCommand(NSDictionary *c) {
+  if (!viewWins) {
+    viewWins = [NSMutableDictionary dictionary];
+    hostWins = [NSMutableDictionary dictionary];
+  }
+  NSString *op = c[@"view"], *vid = c[@"id"];
+  if ([op isEqual:@"adopt"]) {
+    NSWindow *w = byFrame(c[@"frame"], NO);
+    if (!w) return @{@"ok" : @NO, @"error" : @"no window at those bounds"};
+    w.styleMask = NSWindowStyleMaskBorderless;
+    w.hasShadow = NO;
+    [w orderOut:nil];
+    viewWins[vid] = w;
+    return @{@"ok" : @YES, @"n" : @(w.windowNumber)};
+  }
+  NSWindow *v = viewWins[vid];
+  if ([op isEqual:@"forget"]) {
+    [v.parentWindow removeChildWindow:v];
+    [viewWins removeObjectForKey:vid];
+    return @{@"ok" : @YES};
+  }
+  if (!v) return @{@"ok" : @NO, @"error" : @"no such view"};
+  if ([op isEqual:@"hide"]) {
+    // Off its parent first: ordering the parent front orders its children with it, which would show it again
+    [v.parentWindow removeChildWindow:v];
+    [v orderOut:nil];
+    return @{@"ok" : @YES};
+  }
+  if ([op isEqual:@"place"]) {
+    NSString *hid = c[@"host"];
+    NSWindow *h = hostWins[hid];
+    if (!h || !h.isVisible || ![NSApp.windows containsObject:h]) {
+      h = byFrame(c[@"hostFrame"], NO);
+      if (!h) return @{@"ok" : @NO, @"error" : @"no app window at those bounds"};
+      hostWins[hid] = h;
+    }
+    NSArray *r = c[@"rect"];
+    CGFloat zoom = [c[@"dpr"] doubleValue] / (h.backingScaleFactor ?: 1);
+    if (zoom <= 0) zoom = 1;
+    NSRect content = [h contentRectForFrameRect:h.frame];
+    CGFloat x = content.origin.x + [r[0] doubleValue] * zoom, w = [r[2] doubleValue] * zoom, hh = [r[3] doubleValue] * zoom;
+    CGFloat y = content.origin.y + content.size.height - ([r[1] doubleValue] * zoom) - hh;
+    if (v.parentWindow != h) {
+      [v.parentWindow removeChildWindow:v];
+      [h addChildWindow:v ordered:NSWindowAbove];
+    }
+    if (!h.isMiniaturized && h.isVisible) [v orderWindow:NSWindowAbove relativeTo:h.windowNumber];
+    // back in the protocol's coordinates for Browser.setWindowBounds
+    return @{@"ok" : @YES, @"bounds" : @[ @(round(x)), @(round(primaryHeight() - y - hh)), @(round(w)), @(round(hh)) ]};
+  }
+  return @{@"ok" : @NO, @"error" : @"unknown view command"};
+}
+
 static void readLoop(void) {
   NSMutableData *buf = [NSMutableData data];
   char chunk[65536];
@@ -357,6 +452,20 @@ static void readLoop(void) {
         dispatch_async(dispatch_get_main_queue(), ^{
           if (@available(macOS 14.0, *)) [NSApp activate];
           else [NSApp activateIgnoringOtherApps:YES];
+        });
+        continue;
+      }
+      if ([v isKindOfClass:[NSDictionary class]] && v[@"view"]) {
+        NSDictionary *cmd = v;
+        dispatch_async(dispatch_get_main_queue(), ^{
+          NSDictionary *out;
+          @try {
+            out = viewCommand(cmd);
+          } @catch (NSException *e) {
+            out = @{@"ok" : @NO, @"error" : e.reason ?: @"exception"};
+          }
+          NSData *j = [NSJSONSerialization dataWithJSONObject:out options:0 error:nil];
+          sendLine([NSString stringWithFormat:@"view %@ %@", cmd[@"req"], [[NSString alloc] initWithData:j encoding:NSUTF8StringEncoding]]);
         });
         continue;
       }

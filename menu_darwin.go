@@ -3,12 +3,14 @@ package lightron
 import (
 	"bufio"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net"
 	"os"
 	"strconv"
 	"strings"
 	"sync"
+	"time"
 )
 
 // The Go side of the macOS menu library (internal/macmenu): it turns Options.Menu / DockMenu into the spec the library
@@ -22,6 +24,8 @@ type macMenu struct {
 	conns []net.Conn
 	spec  []byte
 	click map[int]func(*Window)
+	req   int64
+	wait  map[int64]chan viewReply // view commands waiting for their answer (views_darwin.go)
 }
 
 func newMacMenu(m *mac, sock string) (*macMenu, error) {
@@ -62,6 +66,18 @@ func (mm *macMenu) read(c net.Conn) {
 			if f != nil {
 				go f(mm.m.focusedWindow())
 			}
+		case "view": // a view command's answer: "<req> <json>"
+			n, js, _ := strings.Cut(arg, " ")
+			id, _ := strconv.ParseInt(n, 10, 64)
+			var r viewReply
+			_ = json.Unmarshal([]byte(js), &r)
+			mm.mu.Lock()
+			ch := mm.wait[id]
+			delete(mm.wait, id)
+			mm.mu.Unlock()
+			if ch != nil {
+				ch <- r
+			}
 		case "url": // a link of the app's schemes, sent to the engine while running (menu.m's getURL)
 			go mm.m.app.openURLs([]string{arg})
 		case "action":
@@ -100,6 +116,35 @@ func (mm *macMenu) send(line string) {
 	mm.mu.Unlock()
 	for _, c := range conns {
 		_, _ = c.Write([]byte(line + "\n"))
+	}
+}
+
+// request sends a view command to the library and waits for its answer.
+func (mm *macMenu) request(cmd map[string]any) (viewReply, error) {
+	mm.mu.Lock()
+	if mm.wait == nil {
+		mm.wait = map[int64]chan viewReply{}
+	}
+	mm.req++
+	id := mm.req
+	ch := make(chan viewReply, 1)
+	mm.wait[id] = ch
+	n := len(mm.conns)
+	mm.mu.Unlock()
+	if n == 0 {
+		return viewReply{}, errors.New("lightron: the menu library isn't connected")
+	}
+	cmd["req"] = id
+	b, _ := json.Marshal(cmd)
+	mm.send(string(b))
+	select {
+	case r := <-ch:
+		return r, nil
+	case <-time.After(5 * time.Second):
+		mm.mu.Lock()
+		delete(mm.wait, id)
+		mm.mu.Unlock()
+		return viewReply{}, errors.New("lightron: the menu library didn't answer")
 	}
 }
 

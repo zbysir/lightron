@@ -3,6 +3,15 @@
 All notable changes are listed here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and versions follow [Semantic Versioning](https://semver.org/) (before 1.0, minor versions may break the API).
 
+## [0.5.0] - 2026-11-18
+
+### Added
+
+- macOS: `App.OpenView`, a page of any site in a browser profile of its own, shown over a box of the app's page
+  (`View.Place` / `Hide` / `Close`, its DevTools commands and events through `Call` / `OnEvent`, its popups through
+  `OnPopup`). An embedded browser pane: a borderless window of the engine made a child of the app's window, so it
+  moves, minimizes and stacks with it. See the API reference's View.
+
 ## [0.4.12] - 2026-11-14
 
 ### Fixed

@@ -48,6 +48,10 @@ type mac struct {
 	origins map[string]string // "<session> <execution context id>" → the context's origin: who called the binding
 	frames  map[string]string // an out-of-process iframe's session → its window's (page) session
 
+	viewsMu  sync.Mutex
+	views    map[string]*View         // App.OpenView's views by id (views_darwin.go)
+	viewWait map[string]chan struct{} // a view opening, until its page attaches
+
 	mu       sync.Mutex
 	launched time.Time // the last newWindow: its window may not have attached yet
 	newTabAt time.Time
@@ -298,6 +302,13 @@ func (m *mac) start(env, extra []string) (<-chan struct{}, *os.Process, error) {
 }
 
 func (m *mac) event(msg *cdp.Msg) {
+	// A view's page: all its events are the view's (views.go), Lightron does nothing with them
+	if v := m.viewBySession(msg.SessionID); v != nil {
+		if v.opts.OnEvent != nil {
+			v.opts.OnEvent(msg.Method, msg.Params)
+		}
+		return
+	}
 	switch msg.Method {
 	case "Target.attachedToTarget":
 		var p struct {
@@ -323,6 +334,7 @@ func (m *mac) event(msg *cdp.Msg) {
 			SessionID string `json:"sessionId"`
 		}
 		_ = json.Unmarshal(msg.Params, &p)
+		m.viewGone(p.SessionID)
 		for _, w := range m.app.Windows() {
 			if w.session == p.SessionID {
 				m.app.removeWindow(w.id)
@@ -411,6 +423,22 @@ func (m *mac) attach(session, target, typ, u, opener string, waiting bool) {
 		run()
 		_, _ = m.c.Call("", "Target.detachFromTarget", map[string]any{"sessionId": session})
 		return
+	}
+	// A view's page (App.OpenView) and pages it opens are the views' (views_darwin.go)
+	if opener == "" && m.viewPending() {
+		if (u == "" || u == "about:blank") && !isViewMarker(u) {
+			u = m.targetURL(target, u)
+		}
+		if isViewMarker(u) && m.viewAttach(session, target, u, run) {
+			return
+		}
+	}
+	if opener != "" {
+		if v := m.viewByTarget(opener); v != nil {
+			run()
+			go m.viewPopup(v, target)
+			return
+		}
 	}
 	if opener == "" && newTabPage(u) {
 		// The browser's new-tab page in a tabbed window (⌘N / ⌘T of the browser's own menu, a reopen the menu library
