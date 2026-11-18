@@ -99,6 +99,7 @@ the first one (see `OnSecondInstance`).
 | `SetMenu(menu []MenuItem)` | Replaces `Options.Menu` (another language, an update's label, changed keys). nil: the default menu. |
 | `SetDockMenu(menu []MenuItem)` | Replaces `Options.DockMenu`. |
 | `Call(method string, params any) (json.RawMessage, error)` | Sends a DevTools protocol command to the browser (not a page) and returns its result: for what Lightron has no API for (cookies: `Storage.getCookies`). On Windows (one window, no browser-level session) it goes to the window's page. Don't detach from targets Lightron attached to or disable domains it enabled (Runtime, Page, Inspector). |
+| `BrowserDataDir() string` | The engine's user data directory (macOS; `""` on Windows): the app's profile (`Default`) and the views'. Lightron waits for any other browser on it to quit before starting its own. |
 | `EnginePath() string` | The browser executable the windows run in (macOS: the re-signed copy), `""` on Windows. For a browser of your own on the same profiles (a headless one while the app is closed): the same program keeps device-bound sign-ins working in both. |
 | `OpenView(o ViewOptions) (*View, error)` | A browser window shown inside one of the app's windows (an embedded browser pane): see [View](#view). macOS only. |
 | `Quit()` | Closes the windows and makes `Run` return. |
@@ -123,14 +124,14 @@ or scripts). Like Electron's `WebContentsView` it sits above the app's page: hid
 app's would be under it. macOS only: `ErrUnsupported` on Windows.
 
 ```go
-v, err := app.OpenView(lightron.ViewOptions{ProfileDir: "/path/to/profile", URL: "https://example.com/"})
+v, err := app.OpenView(lightron.ViewOptions{Profile: "project-a", URL: "https://example.com/"})
 // the page's box: its getBoundingClientRect and devicePixelRatio, from the app's page
 v.Place(w, 300, 40, 420, 300, 2)
 ```
 
 | `ViewOptions` field | |
 |---|---|
-| `ProfileDir string` | The profile the page runs in: a directory of its own, made if missing, linked into the engine's user data directory. Another browser may use it while the app isn't running, never at the same time. Cookies are encrypted with the engine's own key (`--use-mock-keychain`), so a browser reading it needs that switch too. Required. |
+| `Profile string` | The name of the profile the page runs in (letters, digits, `-`, `_`; not `Default`, the app's own). It is a directory of the engine's user data directory (`BrowserDataDir`), made on first use: the browser's network service keeps the cookies and is sandboxed to that directory, so a profile linked in from elsewhere kept its cookies in memory only. A browser of your own may run it while the app is closed (`--user-data-dir=<BrowserDataDir> --profile-directory=<Profile>`, the same program, `--use-mock-keychain`); while the app runs, the directory's lock makes such a launch hand over to the app's browser and exit. Required. |
 | `URL string` | Where to go; `""` leaves a blank page (navigate it yourself once your DevTools domains are on). |
 | `OnEvent func(method string, params json.RawMessage)` | Every DevTools event of the page, in order, on Lightron's reading goroutine: don't block, and call back into the browser from a goroutine of your own. |
 | `OnPopup func(url string)` | The page opened another (`target=_blank`, `window.open`). It would be an ordinary tabbed browser window: Lightron closes it and gives you its URL (open it as another view to show it). The new page's `window.opener` is lost. |
@@ -145,7 +146,8 @@ v.Place(w, 300, 40, 420, 300, 2)
 | `Close()` | Closes its page. |
 
 How (macOS): the page opens by the engine's command line (`--profile-directory`; the protocol can only make pages in
-the default profile), the menu library finds its window by the bounds the protocol reports and parents it; the size
+the default profile; the app's own windows now name `Default` too, or the browser would open them in the profile used
+last), the menu library finds its window by the bounds the protocol reports and parents it; the size
 goes through `Browser.setWindowBounds` (read back and set again: the browser may put an app window back where it
 remembers it). It shows for a moment where the browser puts a new window before it is taken off screen.
 

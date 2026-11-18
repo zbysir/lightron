@@ -265,6 +265,9 @@ func (m *mac) start(env, extra []string) (<-chan struct{}, *os.Process, error) {
 	setPrefs(m.profile)
 	args := append([]string{
 		"--user-data-dir=" + m.profile,
+		// The app's own profile, said every time: with views (views.go) in other profiles of this directory, the
+		// browser would open the app's windows in whichever profile was used last
+		"--profile-directory=Default",
 		"--remote-debugging-pipe",
 		"--no-startup-window",
 		"--no-first-run",
@@ -781,7 +784,7 @@ func (m *mac) newWindow(path string) error {
 	if entry == "" {
 		entry = m.splash
 	}
-	cmd := exec.Command(m.exe, "--user-data-dir="+m.profile, "--app="+pageURL(entry, path), "--test-type")
+	cmd := exec.Command(m.exe, "--user-data-dir="+m.profile, "--profile-directory=Default", "--app="+pageURL(entry, path), "--test-type")
 	if err := cmd.Start(); err != nil {
 		return err
 	}

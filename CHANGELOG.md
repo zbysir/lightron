@@ -11,7 +11,13 @@ and versions follow [Semantic Versioning](https://semver.org/) (before 1.0, mino
   (`View.Place` / `Hide` / `Close`, its DevTools commands and events through `Call` / `OnEvent`, its popups through
   `OnPopup`). An embedded browser pane: a borderless window of the engine made a child of the app's window, so it
   moves, minimizes and stacks with it. See the API reference's View.
-- `App.EnginePath`: the browser executable the windows run in, for a browser of your own on the same profiles.
+- `App.EnginePath` and `App.BrowserDataDir`: the browser executable and user data directory the windows run in, for
+  a browser of your own on the views' profiles while the app is closed.
+
+### Changed
+
+- macOS: the app's windows open with `--profile-directory=Default`: with views in other profiles of the directory,
+  the browser would open them in the profile used last.
 
 ## [0.4.12] - 2026-11-14
 

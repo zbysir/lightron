@@ -13,3 +13,5 @@ func (v *View) hide() error { return ErrUnsupported }
 func (v *View) close()      {}
 
 func (a *App) enginePath() string { return "" }
+
+func (a *App) browserDataDir() string { return "" }

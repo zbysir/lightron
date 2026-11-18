@@ -27,11 +27,14 @@ type View struct {
 
 // ViewOptions for App.OpenView.
 type ViewOptions struct {
-	// ProfileDir: the browser profile the view's page runs in, a directory of its own (made if missing). The same
-	// directory may be used by a browser of your own while the app isn't running (a headless one, say), never at the
-	// same time: a profile is one browser's at a time. Its cookies are encrypted as the app's are (a key of the
-	// engine's own, not the keychain's): another browser reading it needs --use-mock-keychain too.
-	ProfileDir string
+	// Profile: the name of the browser profile the view's page runs in (letters, digits, '-', '_'; not "Default",
+	// the app's own). It lives in the engine's user data directory (BrowserDataDir), made on first use: the browser's
+	// network service, which keeps the cookies, is sandboxed to that directory, and a profile linked in from elsewhere
+	// kept its cookies in memory only (signed out at every restart, measured). A browser of your own may run it while
+	// the app is closed: --user-data-dir=<BrowserDataDir> --profile-directory=<Profile>, the same program (EnginePath),
+	// --use-mock-keychain (cookies use the engine's own key). Never while the app runs: the browser's lock on the
+	// directory then makes your launch hand over to the app's browser and exit.
+	Profile string
 	// URL to load; "" leaves a blank page (the caller navigates it, e.g. once its own DevTools domains are on).
 	URL string
 	// OnEvent gets every DevTools event of the view's page, in order, on Lightron's reading goroutine: don't block,
@@ -74,6 +77,10 @@ func (v *View) Hide() error { return v.hide() }
 
 // Close closes the view's page.
 func (v *View) Close() { v.close() }
+
+// BrowserDataDir is the engine's user data directory (macOS; "" elsewhere): the app's profile ("Default") and the
+// views' (ViewOptions.Profile). Lightron waits for any other browser on it to quit before starting its own.
+func (a *App) BrowserDataDir() string { return a.browserDataDir() }
 
 // EnginePath is the browser executable the app's windows run in (macOS: the re-signed copy of the user's browser),
 // "" where there is none (Windows: WebView2). For an app that runs a browser of its own on the same profiles (a

@@ -2,7 +2,6 @@ package lightron
 
 import (
 	"crypto/rand"
-	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -18,7 +17,7 @@ import (
 
 // Views on macOS (views.go): the page is an --app window of the engine in the view's profile, opened by the engine's
 // command line (the DevTools protocol can't make a page in another profile: Target.createTarget only knows the
-// default context). The profile directory is linked into the engine's user data directory under a name of its own.
+// default context). The profile is a directory of the engine's user data directory (ViewOptions.Profile says why).
 // The window is found by the bounds the protocol reports for it and made a borderless child of an app window by the
 // menu library (internal/macmenu/objc/menu.m, "views").
 
@@ -26,6 +25,8 @@ import (
 const viewMarker = "lightron-view-"
 
 var viewMarkerRE = regexp.MustCompile(viewMarker + `([0-9a-f]{16})`)
+
+var profileNameRE = regexp.MustCompile(`^[A-Za-z0-9_-]{1,64}$`)
 
 func (a *App) openView(o ViewOptions) (*View, error) {
 	m, ok := a.engine().(*mac)
@@ -35,22 +36,19 @@ func (a *App) openView(o ViewOptions) (*View, error) {
 	if m.menu == nil {
 		return nil, errors.New("lightron: views need the menu library (the engine copy)")
 	}
-	if o.ProfileDir == "" {
-		return nil, errors.New("lightron: ViewOptions.ProfileDir is required")
+	name := o.Profile
+	if !profileNameRE.MatchString(name) || strings.EqualFold(name, "Default") || strings.EqualFold(name, "System Profile") || strings.EqualFold(name, "Guest Profile") {
+		return nil, fmt.Errorf("lightron: ViewOptions.Profile %q: letters, digits, - and _, not the app's own", name)
 	}
-	if err := os.MkdirAll(o.ProfileDir, 0o700); err != nil {
+	dir := filepath.Join(m.profile, name)
+	if fi, err := os.Lstat(dir); err == nil && fi.Mode()&os.ModeSymlink != 0 {
+		// an older Lightron linked profiles in: their cookies never reached the disk; start a real one
+		_ = os.Remove(dir)
+	}
+	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return nil, err
 	}
-	sum := sha256.Sum256([]byte(o.ProfileDir))
-	name := "lightron-view-" + hex.EncodeToString(sum[:6])
-	link := filepath.Join(m.profile, name)
-	if cur, err := os.Readlink(link); err != nil || cur != o.ProfileDir {
-		_ = os.Remove(link)
-		if err := os.Symlink(o.ProfileDir, link); err != nil {
-			return nil, fmt.Errorf("lightron: link the view's profile: %w", err)
-		}
-	}
-	noTranslate(o.ProfileDir)
+	noTranslate(dir)
 	b := make([]byte, 8)
 	_, _ = rand.Read(b)
 	v := &View{app: a, id: hex.EncodeToString(b), opts: o}
@@ -363,7 +361,7 @@ func (m *mac) targetURL(target, u string) string {
 
 // noTranslate: the browser's "Translate this page?" bubble is a window of its own, over the app's: off, as in the
 // app's profile (setPrefs). Passwords and autofill stay: a view is a browser the person uses. Written only while the
-// profile isn't open (it's being opened now, in this browser, or nowhere else: ViewOptions.ProfileDir).
+// profile isn't open (it's being opened now, in this browser, or nowhere else: ViewOptions.Profile).
 func noTranslate(dir string) {
 	p := filepath.Join(dir, "Preferences")
 	prefs := map[string]any{}
@@ -383,6 +381,13 @@ func noTranslate(dir string) {
 func (a *App) enginePath() string {
 	if m, ok := a.engine().(*mac); ok && m != nil {
 		return m.exe
+	}
+	return ""
+}
+
+func (a *App) browserDataDir() string {
+	if m, ok := a.engine().(*mac); ok && m != nil {
+		return m.profile
 	}
 	return ""
 }

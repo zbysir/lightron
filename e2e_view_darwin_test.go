@@ -5,6 +5,7 @@ import (
 	"io"
 	"net/http"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -19,7 +20,7 @@ func TestE2EView(t *testing.T) {
 		t.Skip("set LIGHTRON_E2E=1 (opens windows on this Mac's Chrome)")
 	}
 	dir := t.TempDir()
-	profile := filepath.Join(t.TempDir(), "viewprofile")
+	profileName := "e2e-view"
 	page := `<!doctype html><title>host</title><body style="margin:0"><div id=box style="position:fixed;left:300px;top:40px;width:420px;height:300px;background:#ccc"></div>`
 	results := map[string]string{}
 	done := make(chan struct{})
@@ -50,7 +51,7 @@ func TestE2EView(t *testing.T) {
 				events := make(chan string, 100)
 				popups := make(chan string, 4)
 				closed := make(chan struct{})
-				v, err := a.OpenView(ViewOptions{ProfileDir: profile, URL: "https://example.com/",
+				v, err := a.OpenView(ViewOptions{Profile: profileName, URL: "https://example.com/",
 					OnEvent: func(method string, _ json.RawMessage) {
 						select {
 						case events <- method:
@@ -74,6 +75,8 @@ func TestE2EView(t *testing.T) {
 					}
 					time.Sleep(100 * time.Millisecond)
 				}
+				_, _ = v.Call("Runtime.evaluate", map[string]any{"expression": `document.cookie = "lightrone2e=kept; max-age=86400; path=/"`})
+				results["data dir"] = a.BrowserDataDir()
 				if err := v.Place(w, 300, 40, 420, 300, 2); err != nil {
 					results["place"] = err.Error()
 				} else {
@@ -112,7 +115,11 @@ func TestE2EView(t *testing.T) {
 				case <-time.After(5 * time.Second):
 					results["closed"] = "false"
 				}
-				if ents, _ := os.ReadDir(profile); len(ents) > 0 {
+				// the cookies reach the disk (a linked-in profile kept them in memory: its network service is sandboxed
+				// to the user data directory)
+				_, _ = v.Call("Network.enable", nil)
+				time.Sleep(200 * time.Millisecond)
+				if ents, _ := os.ReadDir(filepath.Join(a.BrowserDataDir(), profileName)); len(ents) > 0 {
 					results["profile used"] = "true"
 				}
 			},
@@ -127,6 +134,15 @@ func TestE2EView(t *testing.T) {
 		t.Fatalf("Run: %v", runErr)
 	}
 	t.Logf("results: %v", results)
+	// The cookie is on disk once the browser has quit: the profile's cookie store is a real file in the user data
+	// directory, not in memory
+	out, err := exec.Command("sqlite3", "file:"+filepath.Join(results["data dir"], profileName, "Cookies")+"?immutable=1",
+		"select host_key from cookies where name='lightrone2e'").CombinedOutput()
+	results["cookie on disk"] = strings.TrimSpace(string(out))
+
+	if err != nil || results["cookie on disk"] == "" {
+		t.Errorf("the view's cookie didn't reach the disk: %v %s", err, out)
+	}
 	want := map[string]string{"open": "ok", "navigated": "true", "place": "ok", "hide": "ok", "closed": "true", "profile used": "true",
 		"view size": "420x300", "view left offset": "300"}
 	for k, v := range want {
