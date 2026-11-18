@@ -36,7 +36,7 @@ func TestE2EView(t *testing.T) {
 			Window: WindowOptions{Width: 900, Height: 600},
 			// as an app with views a phone watches runs it (Gerdr): a covered or transparent window keeps painting
 			BrowserArgs: []string{"--disable-backgrounding-occluded-windows", "--disable-renderer-backgrounding", "--disable-background-timer-throttling"},
-			Logf:   t.Logf,
+			Logf:        t.Logf,
 			OnReady: func(a *App) {
 				defer a.Quit()
 				var w *Window
@@ -112,6 +112,81 @@ func TestE2EView(t *testing.T) {
 				results["through outside"] = through(20, 20)
 				_ = v.Mask(nil, 2)
 				results["through after unmask"] = through(150, 140)
+				// a click in the view leaves the app's window looking active (it stays main, keeps its key look)
+				_, _ = m.menu.request(map[string]any{"view": "keystate", "id": v.id, "make": true})
+				time.Sleep(500 * time.Millisecond)
+				if r, err := m.menu.request(map[string]any{"view": "keystate", "id": v.id}); err == nil {
+					results["key state"] = string(r.Raw)
+				}
+				// made key without a press in it (the app reactivated): the keys go back to the app's window
+				_, _ = m.menu.request(map[string]any{"view": "keystate", "id": v.id, "steal": true})
+				time.Sleep(400 * time.Millisecond)
+				if r, err := m.menu.request(map[string]any{"view": "keystate", "id": v.id}); err == nil {
+					results["key after steal"] = r.Raw
+				}
+				_, _ = m.menu.request(map[string]any{"view": "keystate", "id": v.id, "make": true})
+				time.Sleep(400 * time.Millisecond)
+				// then a press on the app's window gives it the keys back (its inputs take focus again)
+				_, _ = m.menu.request(map[string]any{"view": "clickhost", "id": v.id})
+				time.Sleep(500 * time.Millisecond)
+				if r, err := m.menu.request(map[string]any{"view": "keystate", "id": v.id}); err == nil {
+					results["key after app click"] = r.Raw
+				}
+				// a second app window: a press in the view on the first one keeps the first in front (seen: the other
+				// window came forward)
+				_ = a.NewWindow("/")
+				for i := 0; i < 50 && len(a.Windows()) < 2; i++ {
+					time.Sleep(100 * time.Millisecond)
+				}
+				time.Sleep(800 * time.Millisecond)
+				if r, err := m.menu.request(map[string]any{"view": "order", "id": v.id}); err == nil {
+					results["order with two"] = r.Raw
+				}
+				// the second window at the first one's bounds, and the windows looked up again: the view still goes on the
+				// first (by its bounds alone it went on the newest)
+				var first struct {
+					Host int `json:"host"`
+				}
+				_ = json.Unmarshal([]byte(results["order with two"]), &first)
+				if ws := a.Windows(); len(ws) > 1 {
+					b2 := ws[len(ws)-1]
+					if b2.ID() == w.ID() {
+						b2 = ws[0]
+					}
+					hb, _ := a.Call("Browser.getWindowForTarget", map[string]any{"targetId": w.ID()})
+					wb, _ := a.Call("Browser.getWindowForTarget", map[string]any{"targetId": b2.ID()})
+					var h1, h2 struct {
+						WindowID int `json:"windowId"`
+						Bounds   map[string]any
+					}
+					_ = json.Unmarshal(hb, &h1)
+					_ = json.Unmarshal(wb, &h2)
+					delete(h1.Bounds, "windowState")
+					_, _ = a.Call("Browser.setWindowBounds", map[string]any{"windowId": h2.WindowID, "bounds": h1.Bounds})
+					time.Sleep(300 * time.Millisecond)
+					_, _ = m.menu.request(map[string]any{"view": "forgethosts", "id": v.id})
+					if err := v.Place(w, 300, 40, 420, 300, 2); err != nil {
+						results["same bounds place"] = err.Error()
+					}
+					r, _ := m.menu.request(map[string]any{"view": "order", "id": v.id})
+					var after struct {
+						Host int `json:"host"`
+					}
+					_ = json.Unmarshal([]byte(r.Raw), &after)
+					results["same bounds host"] = map[bool]string{true: "first", false: "other"}[after.Host == first.Host && first.Host != 0]
+					hb2, _ := a.Call("Browser.getWindowForTarget", map[string]any{"targetId": w.ID()})
+					var h3 struct{ Bounds map[string]any }
+					_ = json.Unmarshal(hb2, &h3)
+					results["same bounds height back"] = map[bool]string{true: "yes", false: "no"}[h3.Bounds["height"] == h1.Bounds["height"]]
+					if r, err := w.Call("Runtime.evaluate", map[string]any{"expression": "document.title", "returnByValue": true}); err == nil {
+						results["same bounds title back"] = string(r)
+					}
+				}
+				_, _ = m.menu.request(map[string]any{"view": "clickview", "id": v.id})
+				time.Sleep(1200 * time.Millisecond)
+				if r, err := m.menu.request(map[string]any{"view": "order", "id": v.id}); err == nil {
+					results["order after view click"] = r.Raw
+				}
 				// the view's window: 420 x 300 at the box's place
 				hb, _ := a.Call("Browser.getWindowForTarget", map[string]any{"targetId": w.ID()})
 				vb, _ := a.Call("Browser.getWindowForTarget", map[string]any{"targetId": v.TargetID()})
@@ -223,6 +298,26 @@ func TestE2EView(t *testing.T) {
 	// The frames are what a phone needs; the page may still say "hidden" (macOS counts a transparent window occluded)
 	if n, _ := strconv.Atoi(results["minimized frames"]); n < 30 {
 		t.Errorf("with the app's window minimized: %s frames in 2 s (page %s)", results["minimized frames"], results["minimized page"])
+	}
+	for _, want := range []string{`"viewKey":true`, `"hostKeyLook":1`, `"hostActiveLook":1`} {
+		if !strings.Contains(results["key state"], want) {
+			t.Errorf("key state %s, want %s", results["key state"], want)
+		}
+	}
+	if !strings.Contains(results["same bounds title back"], `"host"`) {
+		t.Errorf("the app window's title after telling it apart: %s, want host", results["same bounds title back"])
+	}
+	if results["same bounds place"] != "" || results["same bounds host"] != "first" || results["same bounds height back"] != "yes" {
+		t.Errorf("two app windows at the same bounds: the view went on the %s one (height back: %s, %s)", results["same bounds host"], results["same bounds height back"], results["same bounds place"])
+	}
+	if !strings.Contains(results["key state"], `"mask":0`) {
+		t.Errorf("key state %s: the view's window can be resized by hand (style mask not 0)", results["key state"])
+	}
+	if !strings.Contains(results["key after steal"], `"hostKey":true`) {
+		t.Errorf("the view made key without a press: %s, want the app's window key", results["key after steal"])
+	}
+	if !strings.Contains(results["key after app click"], `"hostKey":true`) {
+		t.Errorf("after a press on the app's window: %s, want the app's window key", results["key after app click"])
 	}
 	if !strings.Contains(results["hidden click"], `"1"`) {
 		t.Errorf("a click on a hidden view: %s", results["hidden click"])

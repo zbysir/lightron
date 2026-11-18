@@ -16,6 +16,7 @@
 // building an app needs no C compiler.
 #import <Cocoa/Cocoa.h>
 #import <objc/runtime.h>
+#import <objc/message.h>
 #import <QuartzCore/QuartzCore.h>
 #include <dlfcn.h>
 #include <spawn.h>
@@ -359,16 +360,21 @@ static BOOL isView(NSWindow *w) {
 }
 
 // byFrame: the newest window at frame (bounds) that isn't a view; newest, since a new window is the one looked for.
-static NSWindow *byFrame(NSArray *bounds, BOOL views) {
+// count: how many there were.
+static NSWindow *byFrameCount(NSArray *bounds, BOOL views, int *count) {
   NSRect f = cocoaFrame(bounds);
   NSWindow *best = nil;
+  int n = 0;
   for (NSWindow *w in NSApp.windows) {
     if (!views && isView(w)) continue;
     if (w.frame.size.width < 50 || !near(w.frame, f)) continue;
+    n++;
     if (!best || w.windowNumber > best.windowNumber) best = w;
   }
+  if (count) *count = n;
   return best;
 }
+static NSWindow *byFrame(NSArray *bounds, BOOL views) { return byFrameCount(bounds, views, NULL); }
 
 // veil: a view off screen as far as the person can tell (transparent, clicks go through) but still on screen for the
 // browser, which then keeps painting it and running its timers: a page shown elsewhere (a screencast to a phone) or
@@ -482,6 +488,48 @@ static void watchMinimize(void) {
                                                 }];
 }
 
+// takeKeyBack: a press on the app's window while one of its views is the key window. The view shares the app
+// window's key state (shareKey), so AppKit counts the click as inside the key window group and doesn't make the app's
+// window key: the keys stayed with the page and the app's own inputs took no focus (seen: no text box of the app
+// could be clicked into after using the page). Made key here before the press goes on.
+static BOOL keyGoingBack; // giveKey: the views stop sharing the key state for a moment (shareKey)
+
+// giveKey: make an app window key while one of its views is. With the view sharing its key state, AppKit kept the keys
+// on the view (measured: makeKeyWindow alone did nothing), so the sharing is off for that call.
+static void giveKey(NSWindow *w) {
+  keyGoingBack = YES;
+  [w makeKeyWindow];
+  keyGoingBack = NO;
+}
+// keysByClick: a view takes the keys only from a press in it. Any other way it became key went back to its app window:
+// the app reactivated (another app's panel closing, Raycast's "Paste to Gerdr") gave the keys to the view, as AppKit
+// does for a child that shares its parent's key state, and the paste landed in the page instead of the app's text box
+// the person had clicked last.
+static NSWindow *pressedIn;
+static NSTimeInterval pressedAt;
+static void keysByClick(void) {
+  static BOOL watching;
+  if (watching) return;
+  watching = YES;
+  [[NSNotificationCenter defaultCenter] addObserverForName:NSWindowDidBecomeKeyNotification object:nil queue:nil
+                                                usingBlock:^(NSNotification *n) {
+                                                  NSWindow *v = n.object;
+                                                  if (!isView(v) || !v.parentWindow.isVisible) return;
+                                                  if (pressedIn == v && NSProcessInfo.processInfo.systemUptime - pressedAt < 2) return;
+                                                  giveKey(v.parentWindow);
+                                                }];
+}
+
+static void takeKeyBack(NSEvent *e) {
+  NSEventType t = e.type;
+  if (t != NSEventTypeLeftMouseDown && t != NSEventTypeRightMouseDown && t != NSEventTypeOtherMouseDown) return;
+  pressedIn = e.window;
+  pressedAt = NSProcessInfo.processInfo.systemUptime;
+  NSWindow *w = e.window, *k = NSApp.keyWindow;
+  if (!w || w == k || isView(w) || !isView(k)) return;
+  giveKey(w);
+}
+
 static void watchMouse(void) {
   if (mouseMonitor) return;
   NSEventMask mask = NSEventMaskMouseMoved | NSEventMaskLeftMouseDragged | NSEventMaskRightMouseDragged | NSEventMaskMouseEntered |
@@ -490,6 +538,7 @@ static void watchMouse(void) {
   mouseMonitor = [NSEvent addLocalMonitorForEventsMatchingMask:mask
                                                        handler:^NSEvent *(NSEvent *e) {
                                                          passThrough();
+                                                         takeKeyBack(e);
                                                          NSWindow *w = e.window;
                                                          NSEventType t = e.type;
                                                          BOOL press = t == NSEventTypeLeftMouseDown || t == NSEventTypeLeftMouseUp || t == NSEventTypeRightMouseDown ||
@@ -506,11 +555,58 @@ static void watchMouse(void) {
                                                                                               timestamp:e.timestamp windowNumber:h.windowNumber
                                                                                                 context:nil eventNumber:e.eventNumber
                                                                                              clickCount:e.clickCount pressure:e.pressure];
+                                                           // the keys too: a text box of the app's under the hole (a rename
+                                                           // dialog) took no typing while the view kept them
+                                                           if (t == NSEventTypeLeftMouseDown || t == NSEventTypeRightMouseDown) giveKey(h);
                                                            if (moved) [h sendEvent:moved];
                                                            return nil;
                                                          }
                                                          return e;
                                                        }];
+}
+
+// shareKey: a click in a view made its window the key window and the app's window looked inactive (title bar greyed,
+// as if the app went to the back) while the person was working in it. A view's window instead shares its parent's key
+// state: AppKit's own notion for child windows (the private _sharesParentKeyState, as popovers use), so the parent
+// keeps its key and active look while the view takes the keys (TestE2EView "key state"; without it both were off).
+// Swapped in on the window's class, answering YES for views only: giving the one window a subclass of its own (as KVO
+// does) crashed Chrome at once. Chrome still makes the view's window main whatever canBecomeMainWindow says (measured),
+// which doesn't change the look.
+static BOOL isView(NSWindow *w);
+static IMP origShares;
+static BOOL ourShares(id self, SEL _cmd) {
+  if (isView(self) && !keyGoingBack) return YES;
+  return origShares ? ((BOOL(*)(id, SEL))origShares)(self, _cmd) : NO;
+}
+// A view's window can't be resized by hand: Chrome sets its window's style mask again after adopt made it borderless,
+// putting Resizable back (measured: styleMask 8 after placing), and the person could drag the page's edges loose from
+// its pane (seen: resize cursors on all four sides). Resizable is taken out of whatever Chrome sets on a view; the
+// view's size comes from the app (place) through the protocol, which doesn't need it.
+static IMP origSetStyleMask;
+static void ourSetStyleMask(id self, SEL _cmd, NSWindowStyleMask m) {
+  if (isView(self)) m &= ~NSWindowStyleMaskResizable;
+  if (origSetStyleMask) ((void (*)(id, SEL, NSWindowStyleMask))origSetStyleMask)(self, _cmd, m);
+}
+
+static void shareKey(NSWindow *w) {
+  static NSMutableSet *done;
+  if (!done) done = [NSMutableSet set];
+  Class c = object_getClass(w);
+  NSString *name = NSStringFromClass(c);
+  if ([done containsObject:name]) return;
+  [done addObject:name];
+  SEL sel = sel_registerName("_sharesParentKeyState");
+  Method m = class_getInstanceMethod(c, sel);
+  IMP prev = m ? method_getImplementation(m) : NULL;
+  // added on this class (overriding the inherited one) or replaced in place; the previous one answers for other windows
+  if (!class_addMethod(c, sel, (IMP)ourShares, "B@:")) prev = class_replaceMethod(c, sel, (IMP)ourShares, "B@:");
+  if (!origShares) origShares = prev;
+  SEL ss = @selector(setStyleMask:);
+  Method sm = class_getInstanceMethod(c, ss);
+  IMP sprev = sm ? method_getImplementation(sm) : NULL;
+  const char *types = sm ? method_getTypeEncoding(sm) : "v@:Q";
+  if (!class_addMethod(c, ss, (IMP)ourSetStyleMask, types)) sprev = class_replaceMethod(c, ss, (IMP)ourSetStyleMask, types);
+  if (!origSetStyleMask) origSetStyleMask = sprev;
 }
 
 static NSDictionary *viewCommand(NSDictionary *c) {
@@ -524,6 +620,7 @@ static NSDictionary *viewCommand(NSDictionary *c) {
     if (!w) return @{@"ok" : @NO, @"error" : @"no window at those bounds"};
     w.styleMask = NSWindowStyleMaskBorderless;
     w.hasShadow = NO;
+    shareKey(w);
     veil(w);
     viewWins[vid] = w;
     return @{@"ok" : @YES, @"n" : @(w.windowNumber)};
@@ -551,6 +648,64 @@ static NSDictionary *viewCommand(NSDictionary *c) {
     return @{@"ok" : @YES};
   }
   if ([op isEqual:@"through"]) return @{@"ok" : @(v.ignoresMouseEvents)};
+  if ([op isEqual:@"clickhost"]) { // for tests: a press and release on the app's window at its content's (10, 10)
+    NSWindow *h = v.parentWindow;
+    if (!h) return @{@"ok" : @NO, @"error" : @"not placed"};
+    NSRect cr = [h contentRectForFrameRect:h.frame];
+    NSPoint p = [h convertPointFromScreen:NSMakePoint(cr.origin.x + 10, cr.origin.y + cr.size.height - 10)];
+    for (NSNumber *type in @[ @(NSEventTypeLeftMouseDown), @(NSEventTypeLeftMouseUp) ]) {
+      NSEvent *ev = [NSEvent mouseEventWithType:type.unsignedIntegerValue location:p modifierFlags:0 timestamp:NSProcessInfo.processInfo.systemUptime
+                                   windowNumber:h.windowNumber context:nil eventNumber:0 clickCount:1 pressure:1];
+      [NSApp postEvent:ev atStart:NO];
+    }
+    return @{@"ok" : @YES};
+  }
+  if ([op isEqual:@"forgethosts"]) { // for tests: look the app windows up again
+    [hostWins removeAllObjects];
+    return @{@"ok" : @YES};
+  }
+  if ([op isEqual:@"clickview"]) { // for tests: bring the view's app window to the front, then press inside the view
+    NSWindow *h = v.parentWindow;
+    if (!h) return @{@"ok" : @NO, @"error" : @"not placed"};
+    giveKey(h);
+    [h orderFront:nil];
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 300 * NSEC_PER_MSEC), dispatch_get_main_queue(), ^{
+      NSPoint p = NSMakePoint(30, v.frame.size.height - 30);
+      for (NSNumber *type in @[ @(NSEventTypeLeftMouseDown), @(NSEventTypeLeftMouseUp) ]) {
+        NSEvent *ev = [NSEvent mouseEventWithType:type.unsignedIntegerValue location:p modifierFlags:0 timestamp:NSProcessInfo.processInfo.systemUptime
+                                     windowNumber:v.windowNumber context:nil eventNumber:0 clickCount:1 pressure:1];
+        [NSApp postEvent:ev atStart:NO];
+      }
+    });
+    return @{@"ok" : @YES, @"host" : @(h.windowNumber)};
+  }
+  if ([op isEqual:@"order"]) { // for tests: the app's windows front to back
+    NSMutableArray *o = [NSMutableArray array];
+    for (NSWindow *w in NSApp.orderedWindows) {
+      if (!w.isVisible || w.frame.size.width < 50) continue;
+      [o addObject:[NSString stringWithFormat:@"%ld%@%@%@", (long)w.windowNumber, isView(w) ? @"v" : @"", w.isKeyWindow ? @"k" : @"", w.isMainWindow ? @"m" : @""]];
+    }
+    return @{@"ok" : @YES, @"order" : o, @"host" : @(v.parentWindow.windowNumber)};
+  }
+  if ([op isEqual:@"keystate"]) { // for tests: make the view key and say how its app window looks
+    if ([c[@"make"] boolValue]) { // as a press in the view does
+      [NSApp activateIgnoringOtherApps:YES];
+      pressedIn = v;
+      pressedAt = NSProcessInfo.processInfo.systemUptime;
+      [v makeKeyAndOrderFront:nil];
+    }
+    if ([c[@"steal"] boolValue]) { // made key without a press (the app reactivated)
+      if (v.parentWindow) giveKey(v.parentWindow);
+      pressedIn = nil;
+      [v makeKeyWindow];
+    }
+    NSWindow *h = v.parentWindow;
+    BOOL (*f)(id, SEL) = (void *)objc_msgSend;
+    SEL ka = sel_registerName("_hasKeyAppearance");
+    return @{@"ok" : @YES, @"viewKey" : @(v.isKeyWindow), @"mask" : @(v.styleMask), @"hostKey" : @(v.parentWindow.isKeyWindow), @"viewMain" : @(v.isMainWindow), @"hostMain" : @(h.isMainWindow),
+             @"hostKeyLook" : @(h && [h respondsToSelector:ka] ? f(h, ka) : NO),
+             @"hostActiveLook" : @(h ? f(h, sel_registerName("_hasActiveAppearance")) : NO)};
+  }
   if ([op isEqual:@"minihost"]) { // for tests: minimize / restore the window the view is on
     NSWindow *h = hostWins[c[@"host"]];
     if ([c[@"restore"] boolValue]) [h deminiaturize:nil];
@@ -560,6 +715,8 @@ static NSDictionary *viewCommand(NSDictionary *c) {
   if ([op isEqual:@"mask"]) {
     viewMasks[vid] = c;
     cut(v, c);
+    // something of the app's opened over the page (a dialog, a menu): it takes the keys, not the page under it
+    if ([c[@"holes"] count] && v.isKeyWindow && v.parentWindow) giveKey(v.parentWindow);
     watchMouse();
     passThrough(); // a menu opening under a pointer that doesn't move
     return @{@"ok" : @YES, @"opaque" : @(v.opaque), @"layer" : NSStringFromClass(v.contentView.layer.class),
@@ -571,15 +728,28 @@ static NSDictionary *viewCommand(NSDictionary *c) {
     BOOL wasKey = v.isKeyWindow;
     [parent removeChildWindow:v];
     veil(v);
-    if (wasKey && parent.isVisible) [parent makeKeyWindow]; // the keys go back to the app, not to an invisible page
+    if (wasKey && parent.isVisible) giveKey(parent); // the keys go back to the app, not to an invisible page
     return @{@"ok" : @YES};
   }
   if ([op isEqual:@"place"]) {
     NSString *hid = c[@"host"];
     NSWindow *h = hostWins[hid];
     if (!h || !h.isVisible || ![NSApp.windows containsObject:h]) {
-      h = byFrame(c[@"hostFrame"], NO);
-      if (!h) return @{@"ok" : @NO, @"error" : @"no app window at those bounds"};
+      // Found by its bounds. Two app windows at the same bounds (a new window opens where the last one is) made the
+      // view the child of the wrong one: it looked right, and a click in it brought the other window to the front.
+      // The Go side then gives this one a title of its own for a moment and asks again by it.
+      NSString *title = c[@"hostTitle"];
+      if (title.length) {
+        h = nil;
+        for (NSWindow *w in NSApp.windows)
+          if (!isView(w) && [w.title isEqualToString:title]) h = w;
+        if (!h) return @{@"ok" : @NO, @"error" : @"no app window with that title"};
+      } else {
+        int n = 0;
+        h = byFrameCount(c[@"hostFrame"], NO, &n);
+        if (!h) return @{@"ok" : @NO, @"error" : @"no app window at those bounds"};
+        if (n > 1) return @{@"ok" : @NO, @"error" : @"ambiguous"};
+      }
       hostWins[hid] = h;
     }
     NSArray *r = c[@"rect"];
@@ -589,12 +759,15 @@ static NSDictionary *viewCommand(NSDictionary *c) {
     CGFloat x = content.origin.x + [r[0] doubleValue] * zoom, w = [r[2] doubleValue] * zoom, hh = [r[3] doubleValue] * zoom;
     CGFloat y = content.origin.y + content.size.height - ([r[1] doubleValue] * zoom) - hh;
     watchMinimize();
+    watchMouse();
+    keysByClick();
     if (v.parentWindow != h) {
       [v.parentWindow removeChildWindow:v];
       [h addChildWindow:v ordered:NSWindowAbove];
     }
     v.alphaValue = 1;
     v.ignoresMouseEvents = NO;
+    if (v.styleMask & NSWindowStyleMaskResizable) v.styleMask &= ~NSWindowStyleMaskResizable; // set again some other way
     passThrough();
     if (viewMasks[vid]) {
       dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 100 * NSEC_PER_MSEC), dispatch_get_main_queue(), ^{

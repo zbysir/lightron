@@ -243,6 +243,37 @@ func (v *View) call(method string, params any) (json.RawMessage, error) {
 	return m.c.Call(s, method, params)
 }
 
+// distinct runs ask with the app window w's title set to a token of its own for a moment (the library then picks the
+// window by it), then puts the page's title back. Its height made a pixel shorter instead: Chrome resized the view's
+// window along with it (measured: the view 592 high after its host went 600 → 592 → 600).
+func (m *mac) distinct(w *Window, ask func(title string) (viewReply, error)) (viewReply, error) {
+	raw, err := w.Call("Runtime.evaluate", map[string]any{"expression": "document.title", "returnByValue": true})
+	if err != nil {
+		return viewReply{}, err
+	}
+	var old struct {
+		Result struct {
+			Value string `json:"value"`
+		} `json:"result"`
+	}
+	_ = json.Unmarshal(raw, &old)
+	token := fmt.Sprintf("lightron-host-%d", time.Now().UnixNano())
+	set := func(t string) {
+		js, _ := json.Marshal(t)
+		_, _ = w.Call("Runtime.evaluate", map[string]any{"expression": "document.title = " + string(js)})
+	}
+	set(token)
+	defer set(old.Result.Value)
+	var res viewReply
+	for i := 0; i < 20; i++ { // the window takes the page's new title on a later turn of the browser's loop
+		time.Sleep(25 * time.Millisecond)
+		if res, err = ask(token); err != nil || res.OK || res.Error != "no app window with that title" {
+			break
+		}
+	}
+	return res, err
+}
+
 func (v *View) place(w *Window, x, y, width, height, dpr float64) error {
 	m, err := v.engine()
 	if err != nil {
@@ -262,9 +293,16 @@ func (v *View) place(w *Window, x, y, width, height, dpr float64) error {
 		} `json:"bounds"`
 	}
 	_ = json.Unmarshal(raw, &hb)
-	res, err := m.menu.request(map[string]any{"view": "place", "id": v.id, "host": w.id,
-		"hostFrame": []float64{hb.Bounds.Left, hb.Bounds.Top, hb.Bounds.Width, hb.Bounds.Height},
-		"rect":      []float64{x, y, width, height}, "dpr": dpr})
+	ask := func(title string) (viewReply, error) {
+		return m.menu.request(map[string]any{"view": "place", "id": v.id, "host": w.id, "hostTitle": title,
+			"hostFrame": []float64{hb.Bounds.Left, hb.Bounds.Top, hb.Bounds.Width, hb.Bounds.Height},
+			"rect":      []float64{x, y, width, height}, "dpr": dpr})
+	}
+	res, err := ask("")
+	if err == nil && !res.OK && res.Error == "ambiguous" {
+		// another app window has the same bounds: told apart by a title of its own for a moment
+		res, err = m.distinct(w, ask)
+	}
 	if err != nil {
 		return err
 	}
@@ -331,6 +369,7 @@ type viewReply struct {
 	OK     bool      `json:"ok"`
 	Error  string    `json:"error"`
 	Bounds []float64 `json:"bounds"`
+	Raw    string    `json:"-"` // the whole answer, for tests' probes
 }
 
 func isViewMarker(u string) bool { return strings.Contains(u, viewMarker) }

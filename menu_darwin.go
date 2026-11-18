@@ -71,6 +71,7 @@ func (mm *macMenu) read(c net.Conn) {
 			id, _ := strconv.ParseInt(n, 10, 64)
 			var r viewReply
 			_ = json.Unmarshal([]byte(js), &r)
+			r.Raw = js
 			mm.mu.Lock()
 			ch := mm.wait[id]
 			delete(mm.wait, id)
