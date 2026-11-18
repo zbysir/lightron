@@ -50,6 +50,7 @@ func (a *App) openView(o ViewOptions) (*View, error) {
 			return nil, fmt.Errorf("lightron: link the view's profile: %w", err)
 		}
 	}
+	noTranslate(o.ProfileDir)
 	b := make([]byte, 8)
 	_, _ = rand.Read(b)
 	v := &View{app: a, id: hex.EncodeToString(b), opts: o}
@@ -358,4 +359,23 @@ func (m *mac) targetURL(target, u string) string {
 		u = ti.TargetInfo.URL
 	}
 	return u
+}
+
+// noTranslate: the browser's "Translate this page?" bubble is a window of its own, over the app's: off, as in the
+// app's profile (setPrefs). Passwords and autofill stay: a view is a browser the person uses. Written only while the
+// profile isn't open (it's being opened now, in this browser, or nowhere else: ViewOptions.ProfileDir).
+func noTranslate(dir string) {
+	p := filepath.Join(dir, "Preferences")
+	prefs := map[string]any{}
+	if b, err := os.ReadFile(p); err == nil {
+		if json.Unmarshal(b, &prefs) != nil {
+			return
+		}
+	}
+	if !setPref(prefs, []string{"translate", "enabled"}, false) {
+		return
+	}
+	if b, err := json.Marshal(prefs); err == nil {
+		_ = os.WriteFile(p, b, 0o600)
+	}
 }
