@@ -120,8 +120,8 @@ the first one (see `OnSecondInstance`).
 A page of any site, in a browser profile of its own, shown over a box of the app's page: an embedded browser.
 On macOS it is a borderless window of the engine made a child of the app's window, so it moves, minimizes and stacks
 with it; its page is driven over the DevTools protocol like any other (Lightron enables nothing on it, adds no bridge
-or scripts). Like Electron's `WebContentsView` it sits above the app's page: hide it while a menu or dialog of the
-app's would be under it. macOS only: `ErrUnsupported` on Windows.
+or scripts). Like Electron's `WebContentsView` it sits above the app's page, but a menu or dialog of the app's over it needn't hide
+it: `Mask` cuts holes of their shapes, the page around stays live. macOS only: `ErrUnsupported` on Windows.
 
 ```go
 v, err := app.OpenView(lightron.ViewOptions{Profile: "project-a", URL: "https://example.com/"})
@@ -142,6 +142,7 @@ v.Place(w, 300, 40, 420, 300, 2)
 | `ID() string`, `TargetID() string` | The view's id; its page's DevTools target. |
 | `Call(method string, params any) (json.RawMessage, error)` | A DevTools command to its page. |
 | `Place(w *Window, x, y, width, height, dpr float64) error` | Shows it over that rect of `w`'s page (CSS pixels from the viewport's top-left, as `getBoundingClientRect`; `dpr` = `devicePixelRatio`, so the page's zoom counts). Again when the box moves or resizes; the window moving needs nothing. |
+| `Mask(holes [][5]float64, dpr float64) error` | Holes where the app's page has something over the box (a menu, a dialog): x, y, width, height from the box's top-left and a corner radius, in CSS pixels. The app's page shows through and takes the clicks there; the page around stays live. `nil`: none. macOS: the window turns non-opaque and its content layer gets an even-odd mask; a transparent pixel lets the click through to the window below. |
 | `Hide() error` | Off screen until the next `Place`; its page keeps running. |
 | `Close()` | Closes its page. |
 

@@ -16,6 +16,7 @@
 // building an app needs no C compiler.
 #import <Cocoa/Cocoa.h>
 #import <objc/runtime.h>
+#import <QuartzCore/QuartzCore.h>
 #include <dlfcn.h>
 #include <spawn.h>
 #include <stdlib.h>
@@ -336,6 +337,7 @@ static void apply(void) {
 // out: "view <req> <json>".
 static NSMutableDictionary<NSString *, NSWindow *> *viewWins; // view id → its window
 static NSMutableDictionary<NSString *, NSWindow *> *hostWins; // app window id → its window
+static NSMutableDictionary<NSString *, NSDictionary *> *viewMasks; // view id → its last mask command (holes, dpr)
 
 static CGFloat primaryHeight(void) { return NSScreen.screens.count ? NSScreen.screens[0].frame.size.height : 0; }
 
@@ -378,6 +380,42 @@ static void veil(NSWindow *w) {
   if (!w.isVisible) [w orderBack:nil];
 }
 
+// cut: the view's window shows through nothing in the holes (rects in CSS px from the view's top-left, the app page's
+// devicePixelRatio for its zoom), so the app's own menus / dialogs under them show, live page all around. The window
+// becomes non-opaque with a clear background and its content view's layer gets an even-odd mask; a transparent pixel
+// of a non-opaque window lets the click through to the window below (the app's).
+static void cut(NSWindow *v, NSDictionary *c) {
+  NSArray *holes = c[@"holes"];
+  NSView *cv = v.contentView;
+  cv.wantsLayer = YES;
+  if (holes.count == 0) {
+    cv.layer.mask = nil;
+    return;
+  }
+  v.opaque = NO;
+  v.backgroundColor = NSColor.clearColor;
+  CGFloat zoom = [c[@"dpr"] doubleValue] / (v.backingScaleFactor ?: 1);
+  if (zoom <= 0) zoom = 1;
+  CGRect b = cv.layer.bounds;
+  CGMutablePathRef p = CGPathCreateMutable();
+  CGPathAddRect(p, NULL, b);
+  for (NSArray *h in holes) {
+    if (h.count < 4) continue;
+    CGFloat x = [h[0] doubleValue] * zoom, y = [h[1] doubleValue] * zoom, w = [h[2] doubleValue] * zoom, hh = [h[3] doubleValue] * zoom;
+    // a 5th number: the corner radius (CSS px), so a rounded menu leaves no page-less corners
+    CGFloat r = h.count > 4 ? MIN([h[4] doubleValue] * zoom, MIN(w, hh) / 2) : 0;
+    if (!cv.layer.geometryFlipped && !cv.isFlipped) y = b.size.height - y - hh;
+    if (r > 0) CGPathAddRoundedRect(p, NULL, CGRectMake(x, y, w, hh), r, r);
+    else CGPathAddRect(p, NULL, CGRectMake(x, y, w, hh));
+  }
+  CAShapeLayer *m = [CAShapeLayer layer];
+  m.frame = b;
+  m.path = p;
+  m.fillRule = kCAFillRuleEvenOdd;
+  CGPathRelease(p);
+  cv.layer.mask = m;
+}
+
 static NSDictionary *viewCommand(NSDictionary *c) {
   if (!viewWins) {
     viewWins = [NSMutableDictionary dictionary];
@@ -395,11 +433,19 @@ static NSDictionary *viewCommand(NSDictionary *c) {
   }
   NSWindow *v = viewWins[vid];
   if ([op isEqual:@"forget"]) {
+    [viewMasks removeObjectForKey:vid];
     [v.parentWindow removeChildWindow:v];
     [viewWins removeObjectForKey:vid];
     return @{@"ok" : @YES};
   }
   if (!v) return @{@"ok" : @NO, @"error" : @"no such view"};
+  if (!viewMasks) viewMasks = [NSMutableDictionary dictionary];
+  if ([op isEqual:@"mask"]) {
+    viewMasks[vid] = c;
+    cut(v, c);
+    return @{@"ok" : @YES, @"opaque" : @(v.opaque), @"layer" : NSStringFromClass(v.contentView.layer.class),
+             @"masked" : @(v.contentView.layer.mask != nil)};
+  }
   if ([op isEqual:@"hide"]) {
     // Off its parent first (the parent going to the front or minimizing takes its children with it), then veiled
     NSWindow *parent = v.parentWindow;
@@ -429,6 +475,11 @@ static NSDictionary *viewCommand(NSDictionary *c) {
     }
     v.alphaValue = 1;
     v.ignoresMouseEvents = NO;
+    if (viewMasks[vid]) {
+      dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 100 * NSEC_PER_MSEC), dispatch_get_main_queue(), ^{
+        cut(v, viewMasks[vid]); // the window's new size comes from the Go side right after this
+      });
+    }
     if (!h.isMiniaturized && h.isVisible) [v orderWindow:NSWindowAbove relativeTo:h.windowNumber];
     // back in the protocol's coordinates for Browser.setWindowBounds
     return @{@"ok" : @YES, @"bounds" : @[ @(round(x)), @(round(primaryHeight() - y - hh)), @(round(w)), @(round(hh)) ]};

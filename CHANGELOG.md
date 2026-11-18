@@ -11,6 +11,8 @@ and versions follow [Semantic Versioning](https://semver.org/) (before 1.0, mino
   (`View.Place` / `Hide` / `Close`, its DevTools commands and events through `Call` / `OnEvent`, its popups through
   `OnPopup`). An embedded browser pane: a borderless window of the engine made a child of the app's window, so it
   moves, minimizes and stacks with it. See the API reference's View.
+- `View.Mask`: holes (rounded rects) where the app's page has a menu or dialog over the view; it shows through them and
+  takes their clicks, the page around stays live. `TestDemoMask` is one to look at.
 - `App.EnginePath` and `App.BrowserDataDir`: the browser executable and user data directory the windows run in, for
   a browser of your own on the views' profiles while the app is closed.
 

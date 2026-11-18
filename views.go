@@ -77,6 +77,13 @@ func (v *View) Place(w *Window, x, y, width, height, dpr float64) error {
 // screen for real, the browser stopped painting it.
 func (v *View) Hide() error { return v.hide() }
 
+// Mask cuts holes in the view where the app's page has something over its box (a menu, a dialog): x, y, width,
+// height in CSS pixels from the box's top-left, and the corner radius (0 = square: a rounded menu needs its own, or its
+// corners show the app's page behind it instead of the live page), dpr as for Place. The app's page shows through them, and clicks there go to it;
+// the page all around stays live. nil holes: none. Experimental (macOS): it needs the browser to keep the window
+// non-opaque.
+func (v *View) Mask(holes [][5]float64, dpr float64) error { return v.mask(holes, dpr) }
+
 // Close closes the view's page.
 func (v *View) Close() { v.close() }
 

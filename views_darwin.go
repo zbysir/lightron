@@ -391,3 +391,21 @@ func (a *App) browserDataDir() string {
 	}
 	return ""
 }
+
+func (v *View) mask(holes [][5]float64, dpr float64) error {
+	m, err := v.engine()
+	if err != nil {
+		return err
+	}
+	if holes == nil {
+		holes = [][5]float64{}
+	}
+	res, err := m.menu.request(map[string]any{"view": "mask", "id": v.id, "holes": holes, "dpr": dpr})
+	if err != nil {
+		return err
+	}
+	if !res.OK {
+		return errors.New("lightron: mask the view: " + res.Error)
+	}
+	return nil
+}

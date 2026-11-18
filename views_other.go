@@ -15,3 +15,5 @@ func (v *View) close()      {}
 func (a *App) enginePath() string { return "" }
 
 func (a *App) browserDataDir() string { return "" }
+
+func (v *View) mask([][5]float64, float64) error { return ErrUnsupported }
