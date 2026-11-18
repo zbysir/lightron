@@ -83,7 +83,9 @@ func TestE2EView(t *testing.T) {
 				// the view's window: 420 x 300 at the box's place
 				hb, _ := a.Call("Browser.getWindowForTarget", map[string]any{"targetId": w.ID()})
 				vb, _ := a.Call("Browser.getWindowForTarget", map[string]any{"targetId": v.TargetID()})
-				var h, vv struct{ Bounds struct{ Left, Top, Width, Height int } }
+				var h, vv struct {
+					Bounds struct{ Left, Top, Width, Height int }
+				}
 				_ = json.Unmarshal(hb, &h)
 				_ = json.Unmarshal(vb, &vv)
 				results["view size"] = itoa(int64(vv.Bounds.Width)) + "x" + itoa(int64(vv.Bounds.Height))
